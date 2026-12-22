@@ -131,8 +131,8 @@ export class CachingProvider implements SpeechProvider {
     return this.#inner.id;
   }
 
-  cacheScope(req: SpeechSynthesisRequest): string | undefined {
-    return this.#inner.cacheScope?.(req);
+  cacheScope(req: SpeechSynthesisRequest): string {
+    return this.#inner.cacheScope?.(req) ?? '';
   }
 
   #key(req: SpeechSynthesisRequest): string {
