@@ -4,8 +4,11 @@ on:
   push:
     branches:
       - custom
+    paths-ignore:
+      - '.github/workflows/build-ios-custom.yml'
     tags:
       - 'custom-*'
+      - '!custom-ios-*'
   workflow_dispatch:
     inputs:
       arch:

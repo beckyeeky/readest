@@ -1,0 +1,261 @@
+name: Build iOS Custom IPA (Unsigned)
+
+on:
+  push:
+    tags:
+      - 'custom-ios-*'
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'iOS Home Screen display name'
+        type: string
+        default: 'Readest+'
+      bundle_id:
+        description: 'iOS Bundle Identifier (for coexistence / sideloading)'
+        type: string
+        default: 'com.beckyeeky.readest'
+      strip_extensions:
+        description: 'Remove ShareExtension & ReadestWidget (saves App IDs for free Apple ID sideloading)'
+        type: boolean
+        default: false
+      publish_release:
+        description: 'Upload unsigned IPA to GitHub Release (v<version>-custom)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-ios-custom-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize git submodules
+        run: git submodule update --init --recursive
+
+      - name: Inspect Xcode and iOS environment
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes | head -n 30
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js (with pnpm cache)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install Rust stable (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust, Cargo, and swift-rs builds
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: custom-ios-arm64-cargo
+          cache-on-failure: true
+
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: apps/readest-app/.next/cache
+          key: custom-ios-next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/readest-app/src/**', 'apps/readest-app/next.config.*') }}
+          restore-keys: |
+            custom-ios-next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            custom-ios-next-${{ runner.os }}-
+
+      - name: Cache Xcode SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages/checkouts
+            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages/repositories
+          key: custom-ios-spm-${{ runner.os }}-${{ hashFiles('apps/readest-app/src-tauri/gen/apple/project.yml', 'apps/readest-app/src-tauri/gen/apple/Readest.xcodeproj/project.pbxproj') }}
+          restore-keys: |
+            custom-ios-spm-${{ runner.os }}-
+
+      - name: Install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Setup vendor assets
+        run: pnpm --filter @readest/readest-app setup-vendors
+
+      - name: Create .env.local for Tauri build
+        run: |
+          echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > apps/readest-app/.env.local
+
+      - name: Read app version
+        id: meta
+        run: |
+          version=$(node -p "require('./apps/readest-app/package.json').version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v${version}-custom" >> "$GITHUB_OUTPUT"
+
+      - name: Initialize iOS project and build unsigned IPA
+        env:
+          APP_NAME: ${{ inputs.app_name || 'Readest+' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.beckyeeky.readest' }}
+          STRIP_EXTENSIONS: ${{ inputs.strip_extensions || false }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          CODE_SIGNING_ALLOWED: 'NO'
+          CODE_SIGNING_REQUIRED: 'NO'
+        run: |
+          set -euo pipefail
+          cd apps/readest-app/
+
+          # 1. Generate untracked Tauri iOS scaffolding (Sources, Assets.xcassets, LaunchScreen, Readest_iOS/Info.plist)
+          rm -rf src-tauri/gen/apple
+          pnpm tauri ios init --ci
+          pnpm tauri icon ../../data/icons/readest-book.png
+          git checkout .
+          mkdir -p src-tauri/gen/apple/assets
+
+          # 2. Customize Bundle ID, display name, and strip Apple Development Team for unsigned CI build
+          node -e '
+            const fs = require("fs");
+            const bundleId = process.env.BUNDLE_ID || "com.beckyeeky.readest";
+            const appName = process.env.APP_NAME || "Readest+";
+            const version = process.env.VERSION;
+
+            let yml = fs.readFileSync("src-tauri/gen/apple/project.yml", "utf8");
+            yml = yml.replaceAll("com.bilingify.readest", bundleId);
+            yml = yml.replace(/^\s*DEVELOPMENT_TEAM:.*$/gm, "");
+            yml = yml.replace(/CFBundleDisplayName:\s*Readest/g, `CFBundleDisplayName: ${appName}`);
+            fs.writeFileSync("src-tauri/gen/apple/project.yml", yml);
+
+            // Inject CFBundleDisplayName into Info-ios.plist (merged into Readest_iOS/Info.plist by tauri ios build)
+            let plist = fs.readFileSync("src-tauri/Info-ios.plist", "utf8");
+            const escapedName = appName
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;");
+            if (!plist.includes("<key>CFBundleDisplayName</key>")) {
+              plist = plist.replace(
+                "<dict>",
+                `<dict>\n    <key>CFBundleDisplayName</key>\n    <string>${escapedName}</string>`,
+              );
+              fs.writeFileSync("src-tauri/Info-ios.plist", plist);
+            }
+          '
+
+          # 3. Regenerate Readest.xcodeproj, shared schemes, and ReadestWidget/Info.plist from project.yml
+          #    (Unset FORCE_COLOR so xcodegen does not expand ${FORCE_COLOR} in the Build Rust Code phase)
+          (cd src-tauri/gen/apple && env -u FORCE_COLOR xcodegen generate)
+
+          # Keep extension version strings aligned with host app version
+          for ext_plist in src-tauri/gen/apple/ShareExtension/Info.plist src-tauri/gen/apple/ReadestWidget/Info.plist; do
+            if [ -f "$ext_plist" ]; then
+              /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$ext_plist" 2>/dev/null \
+                || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "$ext_plist"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$ext_plist" 2>/dev/null \
+                || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${VERSION}" "$ext_plist"
+            fi
+          done
+
+          # 4. Build unsigned iOS archive & package IPA with Tauri CLI v2.11+ (--no-sign)
+          OVERLAY_CONFIG=$(node -e '
+            console.log(JSON.stringify({
+              identifier: process.env.BUNDLE_ID || "com.beckyeeky.readest",
+              bundle: { iOS: { developmentTeam: null } },
+            }));
+          ')
+          pnpm tauri ios build --target aarch64 --no-sign --ci --config "$OVERLAY_CONFIG"
+
+          SRC_IPA="src-tauri/gen/apple/build/arm64/Readest.ipa"
+          if [ ! -f "$SRC_IPA" ]; then
+            echo "::warning::Expected IPA not found at $SRC_IPA, searching build output..."
+            SRC_IPA=$(find src-tauri/gen/apple/build -name '*.ipa' -print -quit)
+          fi
+          if [ -z "$SRC_IPA" ] || [ ! -f "$SRC_IPA" ]; then
+            echo "::error::Failed to locate built .ipa file"
+            exit 1
+          fi
+
+          OUT_IPA="ReadestCustom_${VERSION}_ios-unsigned.ipa"
+          if [ "$STRIP_EXTENSIONS" = "true" ]; then
+            WORK=$(mktemp -d)
+            unzip -q "$SRC_IPA" -d "$WORK"
+            rm -rf "$WORK"/Payload/*.app/PlugIns
+            (cd "$WORK" && zip -qry "$OLDPWD/$OUT_IPA" Payload)
+            rm -rf "$WORK"
+            echo "Stripped PlugIns (ShareExtension & ReadestWidget) from IPA"
+          else
+            cp "$SRC_IPA" "$OUT_IPA"
+          fi
+
+          shasum -a 256 "$OUT_IPA" > "${OUT_IPA}.sha256"
+          ls -lh "$OUT_IPA" "${OUT_IPA}.sha256"
+          unzip -l "$OUT_IPA" | head -n 30
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: readest-ios-unsigned
+          path: |
+            apps/readest-app/ReadestCustom_${{ steps.meta.outputs.version }}_ios-unsigned.ipa
+            apps/readest-app/ReadestCustom_${{ steps.meta.outputs.version }}_ios-unsigned.ipa.sha256
+          retention-days: 30
+
+      - name: Publish unsigned IPA to GitHub Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          APP_NAME: ${{ inputs.app_name || 'Readest+' }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'com.beckyeeky.readest' }}
+        run: |
+          set -euo pipefail
+          cd apps/readest-app/
+          OUT_IPA="ReadestCustom_${VERSION}_ios-unsigned.ipa"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_IPA" "${OUT_IPA}.sha256" \
+              --repo "${{ github.repository }}" \
+              --clobber
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Readest Custom v${VERSION} (Android & iOS)"
+          else
+            NOTES=$(cat <<EOF
+          Custom build of Readest **v${VERSION}** (\`${APP_NAME}\`, Bundle ID \`${BUNDLE_ID}\`).
+
+          ### Included Changes
+          - Unlocked all local premium features (Offline TTS Audio Cache, Custom OpenAI-compatible TTS Services, Custom Translators, WebDAV/Third-Party Cloud Sync, Audiobookshelf Offline Downloads, Anki Integration, Nearby BookDrop Pairing) — works both signed out and signed in.
+          - Unsigned iOS \`.ipa\` ready for sideloading via AltStore / SideStore / Sideloadly / TrollStore / LiveContainer.
+
+          ### Checksums
+          \`\`\`
+          $(cat "${OUT_IPA}.sha256")
+          \`\`\`
+          EOF
+          )
+            gh release create "$TAG" "$OUT_IPA" "${OUT_IPA}.sha256" \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Readest Custom v${VERSION} (iOS)" \
+              --notes "$NOTES"
+          fi
