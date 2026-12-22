@@ -9,6 +9,7 @@ import { CHECK_UPDATE_TIMEOUT_MS, UPDATE_ERROR_DISPLAY_MS } from '@/services/con
 import { isTauriAppPlatform } from '@/services/environment';
 import { parseWebViewInfo } from '@/utils/ua';
 import { getAppVersion } from '@/utils/version';
+import { getDisplayVersion } from '@/utils/customVersion';
 import { writeTextToClipboard } from '@/utils/clipboard';
 import { eventDispatcher } from '@/utils/event';
 import SupportLinks from './SupportLinks';
@@ -131,13 +132,14 @@ export const AboutWindow = () => {
     setUpdateStatus(null);
   };
 
-  const versionInfo = `${_('Version {{version}}', { version: getAppVersion() })} (${browserInfo})`;
+  const displayVersion = getDisplayVersion(getAppVersion());
+  const versionInfo = `${_('Version {{version}}', { version: displayVersion })} (${browserInfo})`;
 
   // Mobile users can't select the version string to paste it into a bug
   // report (#5285), so tapping the label copies it. The label itself stays
   // localized; the copied string is locale-neutral and names the app first.
   const handleCopyVersion = async () => {
-    const copied = await writeTextToClipboard(`Readest ${getAppVersion()} (${browserInfo})`);
+    const copied = await writeTextToClipboard(`Readest ${displayVersion} (${browserInfo})`);
     if (!copied) return;
     eventDispatcher.dispatch('toast', {
       type: 'info',

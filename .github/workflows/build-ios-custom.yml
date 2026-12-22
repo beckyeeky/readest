@@ -14,6 +14,10 @@ on:
         description: 'iOS Bundle Identifier (for coexistence / sideloading)'
         type: string
         default: 'com.beckyeeky.readest'
+      sub_version:
+        description: 'Optional custom sub-version override (1-99; leave empty to read custom-version.json or tag)'
+        type: string
+        default: ''
       strip_extensions:
         description: 'Remove ShareExtension & ReadestWidget (saves App IDs for free Apple ID sideloading)'
         type: boolean
@@ -126,22 +130,25 @@ jobs:
       - name: Setup vendor assets
         run: pnpm --filter @readest/readest-app setup-vendors
 
-      - name: Create .env.local for Tauri build
-        run: |
-          echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > apps/readest-app/.env.local
-
       - name: Read app version
         id: meta
+        env:
+          INPUT_SUB_VERSION: ${{ inputs.sub_version || '' }}
         run: |
-          version=$(node -p "require('./apps/readest-app/package.json').version")
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=v${version}-custom" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          node scripts/resolve-custom-version.mjs --github-output
+
+      - name: Create .env.local for Tauri build
+        run: |
+          printf 'NEXT_PUBLIC_APP_PLATFORM=tauri\nNEXT_PUBLIC_CUSTOM_VERSION=%s\n' \
+            "${{ steps.meta.outputs.version }}" > apps/readest-app/.env.local
 
       - name: Initialize iOS project and build unsigned IPA
         env:
           APP_NAME: ${{ inputs.app_name || 'Readest+' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'com.beckyeeky.readest' }}
           STRIP_EXTENSIONS: ${{ inputs.strip_extensions || false }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
           VERSION: ${{ steps.meta.outputs.version }}
           CODE_SIGNING_ALLOWED: 'NO'
           CODE_SIGNING_REQUIRED: 'NO'
@@ -161,7 +168,6 @@ jobs:
             const fs = require("fs");
             const bundleId = process.env.BUNDLE_ID || "com.beckyeeky.readest";
             const appName = process.env.APP_NAME || "Readest+";
-            const version = process.env.VERSION;
 
             let yml = fs.readFileSync("src-tauri/gen/apple/project.yml", "utf8");
             yml = yml.replaceAll("com.bilingify.readest", bundleId);
@@ -188,11 +194,13 @@ jobs:
           #    (Unset FORCE_COLOR so xcodegen does not expand ${FORCE_COLOR} in the Build Rust Code phase)
           (cd src-tauri/gen/apple && env -u FORCE_COLOR xcodegen generate)
 
-          # Keep extension version strings aligned with host app version
+          # Keep extension version strings aligned with host app:
+          # - CFBundleShortVersionString stays strict 3-part base version (Apple/Xcode/AltStore rule)
+          # - CFBundleVersion carries the 4-part custom version (e.g. 0.12.26.1)
           for ext_plist in src-tauri/gen/apple/ShareExtension/Info.plist src-tauri/gen/apple/ReadestWidget/Info.plist; do
             if [ -f "$ext_plist" ]; then
-              /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$ext_plist" 2>/dev/null \
-                || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "$ext_plist"
+              /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${BASE_VERSION}" "$ext_plist" 2>/dev/null \
+                || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${BASE_VERSION}" "$ext_plist"
               /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$ext_plist" 2>/dev/null \
                 || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${VERSION}" "$ext_plist"
             fi
@@ -202,7 +210,12 @@ jobs:
           OVERLAY_CONFIG=$(node -e '
             console.log(JSON.stringify({
               identifier: process.env.BUNDLE_ID || "com.beckyeeky.readest",
-              bundle: { iOS: { developmentTeam: null } },
+              bundle: {
+                iOS: {
+                  developmentTeam: null,
+                  bundleVersion: process.env.VERSION,
+                },
+              },
             }));
           ')
           pnpm tauri ios build --target aarch64 --no-sign --ci --config "$OVERLAY_CONFIG"
@@ -247,6 +260,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.release_tag }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
           VERSION: ${{ steps.meta.outputs.version }}
           APP_NAME: ${{ inputs.app_name || 'Readest+' }}
           BUNDLE_ID: ${{ inputs.bundle_id || 'com.beckyeeky.readest' }}
@@ -256,15 +270,21 @@ jobs:
           OUT_IPA="ReadestCustom_${VERSION}_ios-unsigned.ipa"
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            HAS_APK=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '[.assets[].name | endswith(".apk")] | any')
+            if [ "$HAS_APK" = "true" ]; then
+              TITLE="Readest Custom v${VERSION} (Android & iOS)"
+            else
+              TITLE="Readest Custom v${VERSION} (iOS)"
+            fi
             gh release upload "$TAG" "$OUT_IPA" "${OUT_IPA}.sha256" \
               --repo "${{ github.repository }}" \
               --clobber
             gh release edit "$TAG" \
               --repo "${{ github.repository }}" \
-              --title "Readest Custom v${VERSION} (Android & iOS)"
+              --title "$TITLE"
           else
             NOTES=$(cat <<EOF
-          Custom build of Readest **v${VERSION}** (\`${APP_NAME}\`, Bundle ID \`${BUNDLE_ID}\`).
+          Custom build of Readest **v${VERSION}** (based on upstream **v${BASE_VERSION}**, \`${APP_NAME}\`, Bundle ID \`${BUNDLE_ID}\`).
 
           ### Included Changes
           - Unlocked all local premium features (Offline TTS Audio Cache, Custom OpenAI-compatible TTS Services, Custom Translators, WebDAV/Third-Party Cloud Sync, Audiobookshelf Offline Downloads, Anki Integration, Nearby BookDrop Pairing) — works both signed out and signed in.

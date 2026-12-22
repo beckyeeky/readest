@@ -23,6 +23,10 @@ on:
         description: 'Android launcher app display name'
         type: string
         default: 'Readest+'
+      sub_version:
+        description: 'Optional custom sub-version override (1-99; leave empty to read custom-version.json or tag)'
+        type: string
+        default: ''
       publish_release:
         description: 'Create or update GitHub Release with the built APK(s)'
         type: boolean
@@ -39,7 +43,10 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
+      base_version: ${{ steps.meta.outputs.base_version }}
+      sub_version: ${{ steps.meta.outputs.sub_version }}
       version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       app_name: ${{ steps.meta.outputs.app_name }}
       matrix: ${{ steps.meta.outputs.matrix }}
@@ -48,6 +55,8 @@ jobs:
         with:
           sparse-checkout: |
             apps/readest-app/package.json
+            apps/readest-app/custom-version.json
+            scripts/resolve-custom-version.mjs
           persist-credentials: false
 
       - name: Compute build metadata and matrix
@@ -55,11 +64,10 @@ jobs:
         env:
           INPUT_ARCH: ${{ inputs.arch || 'arm64' }}
           INPUT_APP_NAME: ${{ inputs.app_name || 'Readest+' }}
+          INPUT_SUB_VERSION: ${{ inputs.sub_version || '' }}
         run: |
           set -euo pipefail
-          version=$(node -p "require('./apps/readest-app/package.json').version")
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=v${version}-custom" >> "$GITHUB_OUTPUT"
+          node scripts/resolve-custom-version.mjs --github-output
           echo "app_name=${INPUT_APP_NAME}" >> "$GITHUB_OUTPUT"
 
           case "$INPUT_ARCH" in
@@ -146,7 +154,8 @@ jobs:
 
       - name: Create .env.local for Tauri build
         run: |
-          echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > apps/readest-app/.env.local
+          printf 'NEXT_PUBLIC_APP_PLATFORM=tauri\nNEXT_PUBLIC_CUSTOM_VERSION=%s\n' \
+            "${{ needs.prepare.outputs.version }}" > apps/readest-app/.env.local
 
       - name: Build and sign Android APK
         env:
@@ -156,6 +165,9 @@ jobs:
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           APP_NAME: ${{ needs.prepare.outputs.app_name }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          READEST_CUSTOM_VERSION: ${{ needs.prepare.outputs.version }}
+          READEST_CUSTOM_SUB_VERSION: ${{ needs.prepare.outputs.sub_version }}
+          READEST_CUSTOM_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
           ARCH: ${{ matrix.config.arch }}
           ANDROID_ARGS: ${{ matrix.config.android_args }}
         run: |
@@ -211,6 +223,14 @@ jobs:
           pnpm tauri android build ${ANDROID_ARGS}
           cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$apk"
 
+          # Log resolved APK versionCode and versionName for verification
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2" ]; then
+            "$AAPT2" dump badging "$apk" | head -n 2
+          else
+            echo "::warning::aapt2 not found under ANDROID_HOME/build-tools; skipping version dump"
+          fi
+
           # Verify APK signature
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$APKSIGNER" ]; then
@@ -247,6 +267,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.release_tag }}
+          BASE_VERSION: ${{ needs.prepare.outputs.base_version }}
           VERSION: ${{ needs.prepare.outputs.version }}
           APP_NAME: ${{ needs.prepare.outputs.app_name }}
         run: |
@@ -254,7 +275,7 @@ jobs:
           ls -lh artifacts/
 
           NOTES=$(cat <<EOF
-          Custom Android build of Readest **v${VERSION}** (\`${APP_NAME}\`, package ID \`com.beckyeeky.readest\`).
+          Custom Android build of Readest **v${VERSION}** (based on upstream **v${BASE_VERSION}**, \`${APP_NAME}\`, package ID \`com.beckyeeky.readest\`).
 
           ### Included Changes
           - Unlocked all local premium features (Offline TTS Audio Cache, Custom OpenAI-compatible TTS Services, Custom Translators, WebDAV/Third-Party Cloud Sync, Audiobookshelf Offline Downloads, Anki Integration, Nearby BookDrop Pairing) — works both signed out and signed in.
@@ -269,9 +290,15 @@ jobs:
           )
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            HAS_IPA=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '[.assets[].name | endswith(".ipa")] | any')
+            if [ "$HAS_IPA" = "true" ]; then
+              TITLE="Readest Custom v${VERSION} (Android & iOS)"
+            else
+              TITLE="Readest Custom v${VERSION} (Android)"
+            fi
             gh release edit "$TAG" \
               --repo "${{ github.repository }}" \
-              --title "Readest Custom v${VERSION} (Android)" \
+              --title "$TITLE" \
               --notes "$NOTES"
             gh release upload "$TAG" artifacts/*.apk artifacts/*.sha256 \
               --repo "${{ github.repository }}" \

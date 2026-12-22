@@ -50,8 +50,34 @@ android {
         applicationId = "com.beckyeeky.readest"
         minSdk = 26
         targetSdk = 36
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val baseVersionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+        val baseVersionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val customVersionFile = rootProject.file("../../../custom-version.json")
+        val customSubVersion: Int? = System.getenv("READEST_CUSTOM_SUB_VERSION")?.trim()?.toIntOrNull()
+            ?: if (customVersionFile.exists()) {
+                val text = customVersionFile.readText()
+                val fileBase = Regex(""""base"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+                val fileSub = Regex(""""sub"\s*:\s*(\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull()
+                if (fileSub != null && fileSub in 1..99) {
+                    if (fileBase == null || fileBase == baseVersionName) fileSub else 1
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        versionCode = System.getenv("READEST_CUSTOM_VERSION_CODE")?.trim()?.toIntOrNull()
+            ?: if (customSubVersion != null && customSubVersion in 1..99) {
+                baseVersionCode * 100 + customSubVersion
+            } else {
+                baseVersionCode
+            }
+        versionName = System.getenv("READEST_CUSTOM_VERSION")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (customSubVersion != null && customSubVersion in 1..99) {
+                "$baseVersionName.$customSubVersion"
+            } else {
+                baseVersionName
+            }
         val storeFlavor = project.findProperty("storeFlavor")?.toString() ?: "foss"
         missingDimensionStrategy("store", storeFlavor)
         // Handwriting (issue #3673): -PpenFlavor=booxPen links the BOOX Pen SDK
