@@ -22,6 +22,15 @@ on:
         description: 'Upload unsigned IPA to GitHub Release (v<version>-custom)'
         type: boolean
         default: true
+      runner:
+        description: 'macOS GitHub Actions runner image'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
+          - macos-26-intel
 
 concurrency:
   group: build-ios-custom-${{ github.ref }}
@@ -32,7 +41,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
