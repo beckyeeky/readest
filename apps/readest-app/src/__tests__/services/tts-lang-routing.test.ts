@@ -484,7 +484,7 @@ describe('TTSController multi-language routing & filter integration', () => {
     const zhClient = makeMockDirectClient('native-tts');
     zhClient.initialized = true;
     controller.ttsNativeClient = zhClient;
-    controller.ttsWebClient.initialized = true;
+    controller.ttsWebClient.initialized = false;
 
     const ssmls = [
       '<speak xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US"><mark name="0"/>First English paragraph.</speak>',
