@@ -1,10 +1,13 @@
 import type { TTSPacks } from '@/utils/ttsPacks';
 import type { InkStroke } from '@/services/handwriting/model';
 import { BookMetadata } from '@/libs/document';
-import { TTSHighlightOptions } from '@/services/tts/types';
-import { TTSHighlightGranularity } from '@/services/tts/types';
-import { TTSMediaMetadataMode } from '@/services/tts/types';
-import { TTSPlayerStyle } from '@/services/tts/types';
+import {
+  TTSHighlightGranularity,
+  TTSHighlightOptions,
+  TTSLangRoutingConfig,
+  TTSMediaMetadataMode,
+  TTSPlayerStyle,
+} from '@/services/tts/types';
 import type { AnnotationLinkType } from '@/utils/deeplink';
 import { AnnotationToolbarItem, AnnotationToolType } from './annotator';
 
@@ -491,6 +494,8 @@ export interface TTSConfig {
   ttsPauseAfterSentence: boolean;
   // Progressive reveal: mask unread text ahead of the active highlight.
   ttsHideTextAhead: boolean;
+  // Per-language TTS provider/voice/rate routing and optional bilingual filter.
+  ttsMultiLangRouting?: TTSLangRoutingConfig;
 }
 
 export interface TranslatorConfig {

@@ -52,3 +52,17 @@ export type TTSMark = {
   text: string;
   language: string;
 };
+
+export type TTSLangFilterMode = 'all' | 'zh' | 'en';
+
+export interface TTSLangVoiceRoute {
+  provider: string;
+  voice: string;
+  rate?: number;
+}
+
+export interface TTSLangRoutingConfig {
+  enabled: boolean;
+  routes: Record<string, TTSLangVoiceRoute>;
+  filterMode?: TTSLangFilterMode;
+}

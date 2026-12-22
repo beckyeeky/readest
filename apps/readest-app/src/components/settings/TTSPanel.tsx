@@ -13,9 +13,12 @@ import { getLocale } from '@/utils/misc';
 import { SettingsPanelPanelProp } from './SettingsDialog';
 import {
   TTSHighlightGranularity,
+  TTSLangFilterMode,
+  TTSLangRoutingConfig,
   TTSMediaMetadataMode,
   TTSPlayerStyle,
 } from '@/services/tts/types';
+import { DEFAULT_TTS_LANG_ROUTING_CONFIG } from '@/services/tts/langRouting';
 import { getTTSCacheConfig, setTTSCacheConfig } from '@/services/tts/providers/bookCacheStore';
 import { TTSUtils } from '@/services/tts/TTSUtils';
 import { loadVoiceLibrary, type VoiceLibrary } from '@/services/tts/voiceLibrary';
@@ -30,6 +33,7 @@ import {
   SettingsSwitchRow,
 } from './primitives';
 import CustomTTSServices from './CustomTTSServices';
+import TTSLangRoutingPage from './TTSLangRoutingPage';
 import TTSVoicesPage from './TTSVoicesPage';
 import TTSHighlightStyleEditor, { TTSHighlightStyle } from './theme/TTSHighlightStyleEditor';
 
@@ -46,6 +50,7 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   const { token, user } = useAuth();
   const hasPremium = isCustomTTSAllowed(token);
   const [showCustomServices, setShowCustomServices] = useState(false);
+  const [routingLang, setRoutingLang] = useState<string | null>(null);
   const [returnTo, setReturnTo] = useState(() => returnToVoices);
   const [showVoices, setShowVoices] = useState(returnTo !== null);
   // Spent on this mount: a later open of Settings starts on this panel again.
@@ -76,6 +81,9 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     viewSettings.ttsSkipInlineAnnotations ?? false,
   );
   const ttsHideTextAhead = viewSettings.ttsHideTextAhead ?? false;
+  const [ttsMultiLangRouting, setTtsMultiLangRouting] = useState<TTSLangRoutingConfig>(
+    viewSettings.ttsMultiLangRouting ?? DEFAULT_TTS_LANG_ROUTING_CONFIG,
+  );
   const [ttsHighlightStyle, setTtsHighlightStyle] = useState(
     viewSettings.ttsHighlightOptions.style,
   );
@@ -105,6 +113,15 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
       ttsSkipInlineAnnotations: setTtsSkipInlineAnnotations,
     });
     saveViewSettings(envConfig, bookKey, 'ttsHideTextAhead', false, false, false);
+    setTtsMultiLangRouting(DEFAULT_TTS_LANG_ROUTING_CONFIG);
+    saveViewSettings(
+      envConfig,
+      bookKey,
+      'ttsMultiLangRouting',
+      DEFAULT_TTS_LANG_ROUTING_CONFIG,
+      false,
+      false,
+    );
   };
 
   useEffect(() => {
@@ -152,6 +169,33 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
 
   const handleHideTextAheadChange = (next: boolean) => {
     saveViewSettings(envConfig, bookKey, 'ttsHideTextAhead', next, false, false);
+  };
+
+  const handleMultiLangRoutingChange = (next: TTSLangRoutingConfig) => {
+    setTtsMultiLangRouting(next);
+    saveViewSettings(envConfig, bookKey, 'ttsMultiLangRouting', next, false, false);
+  };
+
+  const formatRouteStatus = (lang: string) => {
+    const route = ttsMultiLangRouting.routes[lang];
+    if (!route) return _('Global Default');
+    const rateSuffix = route.rate !== undefined ? ` · ${route.rate}x` : '';
+    const providerLabel =
+      route.provider === 'custom-tts'
+        ? _('Custom TTS')
+        : route.provider === 'edge-tts'
+          ? 'Edge TTS'
+          : route.provider === 'readest-tts'
+            ? 'Readest Voice'
+            : route.provider === 'native-tts'
+              ? _('System TTS')
+              : route.provider === 'web-speech'
+                ? 'Web TTS'
+                : route.provider;
+    const voiceShort = route.voice.includes(':')
+      ? route.voice.slice(route.voice.indexOf(':') + 1)
+      : route.voice;
+    return `${providerLabel} · ${voiceShort}${rateSuffix}`;
   };
 
   // Every engine's voices, for the Voices page and to name the default here.
@@ -252,6 +296,21 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     );
   }
 
+  if (routingLang !== null) {
+    return (
+      <div className='w-full'>
+        <TTSLangRoutingPage
+          library={voiceLibrary}
+          initialLang={routingLang}
+          bookKey={bookKey || null}
+          config={ttsMultiLangRouting}
+          onChange={handleMultiLangRoutingChange}
+          onBack={() => setRoutingLang(null)}
+        />
+      </div>
+    );
+  }
+
   if (showCustomServices) {
     return (
       <div className='w-full'>
@@ -276,6 +335,68 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
           onClick={handleOpenCustomServices}
           data-setting-id='settings.tts.customServices'
         />
+      </BoxedList>
+
+      <BoxedList
+        title={_('Multi-language Voice Routing')}
+        data-setting-id='settings.tts.multiLangRouting'
+      >
+        <SettingsSwitchRow
+          label={_('Multi-language Voice Routing')}
+          description={_(
+            'Automatically switch TTS engine, voice, and speed by paragraph language',
+          )}
+          checked={ttsMultiLangRouting.enabled}
+          onChange={() =>
+            handleMultiLangRoutingChange({
+              ...ttsMultiLangRouting,
+              enabled: !ttsMultiLangRouting.enabled,
+            })
+          }
+          data-setting-id='settings.tts.multiLangRoutingEnabled'
+        />
+        {ttsMultiLangRouting.enabled && (
+          <>
+            <SettingsRow label={_('Language Filter')}>
+              <SettingsSelect
+                value={ttsMultiLangRouting.filterMode ?? 'all'}
+                onChange={(event) =>
+                  handleMultiLangRoutingChange({
+                    ...ttsMultiLangRouting,
+                    filterMode: event.target.value as TTSLangFilterMode,
+                  })
+                }
+                ariaLabel={_('Language Filter')}
+                options={[
+                  { value: 'all', label: _('All Languages') },
+                  { value: 'zh', label: _('Chinese Only') },
+                  { value: 'en', label: _('English Only') },
+                ]}
+              />
+            </SettingsRow>
+            {[
+              'zh',
+              'en',
+              ...Object.keys(ttsMultiLangRouting.routes).filter(
+                (code) => code !== 'zh' && code !== 'en',
+              ),
+            ].map((code) => (
+              <NavigationRow
+                key={code}
+                title={getVoiceLanguageName(code)}
+                status={formatRouteStatus(code)}
+                onClick={() => setRoutingLang(code)}
+                data-setting-id={`settings.tts.multiLangRoute.${code}`}
+              />
+            ))}
+            <NavigationRow
+              title={_('Other Languages')}
+              status={_('Configure voice for another language')}
+              onClick={() => setRoutingLang('ja')}
+              data-setting-id='settings.tts.multiLangRoute.other'
+            />
+          </>
+        )}
       </BoxedList>
 
       <TTSHighlightStyleEditor

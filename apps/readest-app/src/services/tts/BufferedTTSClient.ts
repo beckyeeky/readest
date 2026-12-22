@@ -11,6 +11,7 @@ import { alignBoundariesToSpeech, findBoundaryIndexAtTime } from './wordHighligh
 import { applyEdgeFade, findSpeechBounds } from './pcm';
 import { timeStretchInWorker } from './timeStretchWorker';
 import { DEFAULT_PARAGRAPH_GAP_SEC, DEFAULT_SENTENCE_GAP_SEC, gapAfterSentence } from './gap';
+import { buildPreparedChunkKey } from './langRouting';
 import {
   calibrateVoiceRate,
   estimateSentenceSeconds,
@@ -593,7 +594,11 @@ export class BufferedTTSClient implements TTSClient {
   }
 
   #preparedKey(req: SpeechSynthesisRequest, rate: number): string {
-    return JSON.stringify([req.lang, req.voice, req.pitch, req.text, rate]);
+    return buildPreparedChunkKey(this.provider.id, this.provider.cacheScope?.(req), req, rate);
+  }
+
+  getSpeechProvider(): SpeechProvider {
+    return this.provider;
   }
 
   // Prepare a preloaded paragraph's first sentence now, so the paragraph

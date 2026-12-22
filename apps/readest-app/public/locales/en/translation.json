@@ -155,5 +155,19 @@
   "Back {{count}} Seconds_one": "Back {{count}} Second",
   "Back {{count}} Seconds_other": "Back {{count}} Seconds",
   "Forward {{count}} Seconds_one": "Forward {{count}} Second",
-  "Forward {{count}} Seconds_other": "Forward {{count}} Seconds"
+  "Forward {{count}} Seconds_other": "Forward {{count}} Seconds",
+  "Multi-language Voice Routing": "Multi-language Voice Routing",
+  "Automatically switch TTS engine, voice, and speed by paragraph language": "Automatically switch TTS engine, voice, and speed by paragraph language",
+  "Language Filter": "Language Filter",
+  "All Languages": "All Languages",
+  "Chinese Only": "Chinese Only",
+  "English Only": "English Only",
+  "Global Default": "Global Default",
+  "Use Global Default Voice": "Use Global Default Voice",
+  "Speed Override": "Speed Override",
+  "Follow Global Speed": "Follow Global Speed",
+  "Other Languages": "Other Languages",
+  "Configure voice for another language": "Configure voice for another language",
+  "Custom TTS": "Custom TTS",
+  "System TTS": "System TTS"
 }

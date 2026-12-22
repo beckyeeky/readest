@@ -196,6 +196,70 @@ export class WebSpeechClient implements TTSClient {
     }
   }
 
+  async *speakMarkOverride(
+    mark: TTSMark,
+    signal: AbortSignal,
+    opts: { voiceId?: string; rate?: number; pitch?: number },
+  ): AsyncGenerator<TTSMessageEvent> {
+    if (signal.aborted) {
+      yield { code: 'error', message: 'Aborted' } as TTSMessageEvent;
+      return;
+    }
+    const synth = this.#synth;
+    if (!synth) {
+      yield { code: 'error', message: 'Web Speech unavailable' } as TTSMessageEvent;
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance();
+    utterance.text = mark.text;
+    utterance.rate = opts.rate ?? this.#rate;
+    utterance.pitch = opts.pitch ?? this.#pitch;
+
+    const chosenVoice =
+      (opts.voiceId && this.#voices.find((v) => v.id === opts.voiceId)) ||
+      (await this.getWebSpeechVoiceFromLang(mark.language));
+    if (signal.aborted) {
+      yield { code: 'error', message: 'Aborted' } as TTSMessageEvent;
+      return;
+    }
+    if (chosenVoice) {
+      utterance.voice = chosenVoice;
+      this.#currentVoiceId = chosenVoice.voiceURI;
+    }
+    if (mark.language) {
+      utterance.lang = mark.language;
+      this.#speakingLang = mark.language;
+    }
+
+    yield {
+      code: 'boundary',
+      mark: mark.name,
+      message: `Start chunk: ${mark.name}`,
+    } as TTSMessageEvent;
+
+    const onAbort = () => {
+      try {
+        synth.cancel();
+      } catch {}
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const result = await new Promise<TTSMessageEvent>((resolve) => {
+        utterance.onend = () => resolve({ code: 'end', message: 'Speech finished' });
+        utterance.onerror = (event) =>
+          resolve({ code: 'error', message: event.error ?? 'Unknown error' });
+        synth.speak(utterance);
+      });
+      if (signal.aborted) {
+        yield { code: 'error', message: 'Aborted' } as TTSMessageEvent;
+        return;
+      }
+      yield result;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   async pause() {
     this.#synth.pause();
     return true;

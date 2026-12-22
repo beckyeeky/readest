@@ -131,6 +131,10 @@ export class CachingProvider implements SpeechProvider {
     return this.#inner.id;
   }
 
+  cacheScope(req: SpeechSynthesisRequest): string | undefined {
+    return this.#inner.cacheScope?.(req);
+  }
+
   #key(req: SpeechSynthesisRequest): string {
     const scope = this.#inner.cacheScope?.(req);
     return computeTTSCacheKey(scope ? `${this.#inner.id}#${scope}` : this.#inner.id, req);

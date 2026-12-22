@@ -614,6 +614,7 @@ export const DEFAULT_TTS_CONFIG: TTSConfig = {
   ttsSkipInlineAnnotations: false,
   ttsPauseAfterSentence: false,
   ttsHideTextAhead: false,
+  ttsMultiLangRouting: { enabled: false, routes: {}, filterMode: 'all' },
 };
 
 export const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {

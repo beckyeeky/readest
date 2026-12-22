@@ -395,6 +395,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         controller.setSkipEmbeddedTranslation(
           getViewSettings(bookKey)?.hideEmbeddedTranslation ?? false,
         );
+        controller.setLangRoutingConfig(getViewSettings(bookKey)?.ttsMultiLangRouting);
         await controller.attachView(view, {
           bookKey,
           preprocessCallback: preprocessSSMLForTTS,
@@ -1087,6 +1088,27 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
     );
   }, [viewSettings?.hideEmbeddedTranslation]);
 
+  useEffect(() => {
+    const controller = ttsControllerRef.current;
+    if (!controller) return;
+    const prev = controller.getLangRoutingConfig();
+    const next = viewSettings?.ttsMultiLangRouting;
+    const nextEnabled = !!next?.enabled;
+    const nextFilter = next?.filterMode ?? 'all';
+    const restartNeeded =
+      controller.state === 'playing' &&
+      (prev.enabled !== nextEnabled || (prev.filterMode ?? 'all') !== nextFilter);
+    controller.setLangRoutingConfig(next);
+    syncClientCapabilities();
+    if (restartNeeded) {
+      void (async () => {
+        await controller.stop();
+        await controller.start();
+      })();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewSettings?.ttsMultiLangRouting]);
+
   // handleStop (defined before handleTTSSpeak/handleTTSStop which reference it)
   const handleStop = useCallback(
     async (bookKey: string) => {
@@ -1215,6 +1237,7 @@ export const useTTSControl = ({ bookKey, onRequestHidePanel }: UseTTSControlProp
         );
         ttsController.setSkipInlineAnnotations(viewSettings.ttsSkipInlineAnnotations ?? false);
         ttsController.setSkipEmbeddedTranslation(viewSettings.hideEmbeddedTranslation ?? false);
+        ttsController.setLangRoutingConfig(viewSettings.ttsMultiLangRouting);
         ttsController.setCustomTTSServices(getEnabledCustomTTSServices);
         // The constructor takes the view directly (attachView, which also binds
         // this, only runs on the background-session reattach path), so set the

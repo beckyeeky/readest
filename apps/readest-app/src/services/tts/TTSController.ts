@@ -19,9 +19,19 @@ import {
   TTSGranularity,
   TTSHighlightGranularity,
   TTSHighlightOptions,
+  TTSLangFilterMode,
+  TTSLangRoutingConfig,
   TTSMark,
   TTSVoice,
 } from './types';
+import {
+  DEFAULT_TTS_LANG_ROUTING_CONFIG,
+  filterMarksByLang,
+  getDocumentRootLang,
+  normalizeLangRoutingConfig,
+  parseSSMLMarksWithRouting,
+} from './langRouting';
+import { RoutedTTSClient } from './RoutedTTSClient';
 import { createTTSNodeFilter } from './nodeFilter';
 import { expandRangeOverRuby } from '@/utils/ruby';
 import { applyAheadMask, clearAheadMask } from '@/utils/aheadMask';
@@ -74,7 +84,7 @@ import {
 } from './pairedAudiobook';
 import { SKIP_BACKWARD_SEC, SKIP_FORWARD_SEC } from '@/services/playback/playbackSource';
 import { pagePlacement, showsPagesAround, spanAlongScroll } from '@/app/reader/utils/followRange';
-import { DEFAULT_PARAGRAPH_GAP_SEC } from './gap';
+import { DEFAULT_PARAGRAPH_GAP_SEC, DEFAULT_SENTENCE_GAP_SEC } from './gap';
 import {
   stripInlineReadingAnnotations,
   stripInlineReadingAnnotationsFromSSML,
@@ -256,6 +266,7 @@ export class TTSController extends EventTarget {
     section: MediaOverlaySection;
     span: NarrationLoopSpan | null;
   } | null = null;
+  #sentenceGapSec: number = DEFAULT_SENTENCE_GAP_SEC;
   #paragraphGapSec: number = DEFAULT_PARAGRAPH_GAP_SEC;
   #nossmlCnt: number = 0;
   #pageStep: number = 0;
@@ -369,6 +380,9 @@ export class TTSController extends EventTarget {
   ttsLang: string = '';
   ttsRate: number = 1.0;
   ttsClient: TTSClient;
+  #baseClient: TTSClient;
+  #routedClient: RoutedTTSClient;
+  #langRoutingConfig: TTSLangRoutingConfig = { ...DEFAULT_TTS_LANG_ROUTING_CONFIG };
   ttsWebClient: TTSClient;
   ttsEdgeClient: EdgeTTSClient;
   // Readest Voice (premium, Plus/Pro): never the default engine, only chosen
@@ -432,6 +446,14 @@ export class TTSController extends EventTarget {
     }
     this.ttsMediaOverlayClient = new MediaOverlayClient(this, appService);
     this.ttsClient = this.ttsWebClient;
+    this.#baseClient = this.ttsWebClient;
+    this.#routedClient = new RoutedTTSClient(this, appService, {
+      getConfig: () => this.#langRoutingConfig,
+      getFallbackClient: () => this.#baseClient,
+      getClientByProvider: (provider) => this.#getClientByProvider(provider),
+      getRootLang: () => getDocumentRootLang(this.#ttsDoc),
+      resolveMarkRange: (markName) => this.#getMarkRangeSilent(markName),
+    });
     this.appService = appService;
     this.view = view;
     this.isAuthenticated = isAuthenticated;
@@ -704,16 +726,17 @@ export class TTSController extends EventTarget {
     if (customOk) {
       availableClients.push(this.ttsCustomClient);
     }
-    this.ttsClient = availableClients[0] || this.ttsWebClient;
+    this.#baseClient = availableClients[0] || this.ttsWebClient;
     const preferredClientName = TTSUtils.getPreferredClient();
     if (preferredClientName) {
       const preferredClient = availableClients.find(
         (client) => client.name === preferredClientName,
       );
       if (preferredClient) {
-        this.ttsClient = preferredClient;
+        this.#baseClient = preferredClient;
       }
     }
+    this.ttsClient = this.#baseClient;
     // An engine whose init failed or timed out has no voices to list.
     [this.ttsWebVoices, this.ttsEdgeVoices, this.ttsReadestVoices, this.ttsCustomVoices] =
       await Promise.all([
@@ -733,9 +756,11 @@ export class TTSController extends EventTarget {
     if (this.narrationAvailable) {
       this.#attachNarrationSource(this.view.book);
       if (this.useNarration && (await this.ttsMediaOverlayClient.init())) {
+        this.#baseClient = this.ttsMediaOverlayClient;
         this.ttsClient = this.ttsMediaOverlayClient;
       }
     }
+    this.#syncActiveClient();
   }
 
   get narrationAvailable(): boolean {
@@ -1429,9 +1454,72 @@ export class TTSController extends EventTarget {
   // and by playback share one manifest.
   // Downloads synthesize with the engine the reader listens with: Readest
   // Voice or a custom service when one is active, Edge otherwise.
+  setLangRoutingConfig(config?: TTSLangRoutingConfig | null): void {
+    this.#langRoutingConfig = normalizeLangRoutingConfig(config);
+    this.#routedClient.clearPreparedChunks();
+    this.#withdrawPreloads();
+    this.#syncActiveClient();
+  }
+
+  getLangRoutingConfig(): TTSLangRoutingConfig {
+    return this.#langRoutingConfig;
+  }
+
+  #effectiveLangFilter(): TTSLangFilterMode {
+    return this.#langRoutingConfig.enabled ? (this.#langRoutingConfig.filterMode ?? 'all') : 'all';
+  }
+
+  #getClientByProvider(provider: string): TTSClient | null {
+    switch (provider) {
+      case this.ttsCustomClient.name:
+        return this.ttsCustomClient;
+      case this.ttsReadestClient.name:
+        return this.ttsReadestClient;
+      case this.ttsEdgeClient.name:
+        return this.ttsEdgeClient;
+      case this.ttsWebClient.name:
+        return this.ttsWebClient;
+      case this.ttsNativeClient?.name:
+        return this.ttsNativeClient;
+      default:
+        return this.#availableClients.find((client) => client.name === provider) ?? null;
+    }
+  }
+
+  #syncActiveClient(): void {
+    if (this.#langRoutingConfig.enabled && !this.narrationActive) {
+      this.#routedClient.syncPrimaryLang(this.ttsLang || 'en');
+      this.#routedClient.syncRate(this.ttsRate);
+      this.#routedClient.setSentenceGap(this.#sentenceGapSec);
+      this.#routedClient.setParagraphGap(this.#paragraphGapSec);
+      this.ttsClient = this.#routedClient;
+    } else {
+      this.ttsClient = this.#baseClient;
+    }
+  }
+
+  #getMarkRangeSilent(markName: string): Range | undefined {
+    const tts = this.#getTts();
+    if (!tts) return undefined;
+    const prevLast = this.#lastSetMark;
+    this.#suppressMarkHighlight = true;
+    try {
+      return tts.setMark(markName);
+    } finally {
+      if (prevLast && prevLast.name !== markName) {
+        try {
+          tts.setMark(prevLast.name);
+        } catch {}
+        this.#lastSetMark = prevLast;
+      }
+      this.#suppressMarkHighlight = false;
+    }
+  }
+
   #downloadClient(): BufferedTTSClient {
-    if (this.ttsClient === this.ttsReadestClient) return this.ttsReadestClient;
-    if (this.ttsClient === this.ttsCustomClient) return this.ttsCustomClient;
+    const active = this.ttsClient === this.#routedClient ? this.#baseClient : this.ttsClient;
+    if (active === this.ttsReadestClient) return this.ttsReadestClient;
+    if (active === this.ttsCustomClient) return this.ttsCustomClient;
     return this.ttsEdgeClient;
   }
 
@@ -1537,10 +1625,25 @@ export class TTSController extends EventTarget {
     return this.ttsClient.getCapabilities().mediaClock;
   }
 
-  #parseMarks(ssml: string) {
-    return this.narrationActive
-      ? parseSSMLMarks(ssml, undefined, { keepPunctuationMarks: true })
-      : parseSSMLMarks(ssml);
+  #parseMarks(ssml: string, options?: { forPreload?: boolean }) {
+    if (this.narrationActive) {
+      return parseSSMLMarks(ssml, undefined, { keepPunctuationMarks: true });
+    }
+    if (this.#langRoutingConfig.enabled) {
+      const parsed = parseSSMLMarksWithRouting(ssml, {
+        primaryLang: this.ttsLang || 'en',
+        rootLang: getDocumentRootLang(this.#ttsDoc),
+        resolveRange: options?.forPreload ? undefined : (name) => this.#getMarkRangeSilent(name),
+      });
+      const filterMode = this.#effectiveLangFilter();
+      if (filterMode === 'all') return parsed;
+      const filtered = filterMarksByLang(parsed.marks, filterMode);
+      return {
+        plainText: filtered.map((m) => m.text).join(''),
+        marks: filtered,
+      };
+    }
+    return parseSSMLMarks(ssml);
   }
 
   // A recording with chapter-level text timing only (a paired audiobook) has
@@ -1675,9 +1778,11 @@ export class TTSController extends EventTarget {
   // always a constructed instance, whether or not it's the currently active
   // client (same as supportsPlaybackInfo/supportsGapControl's comparison).
   setSentenceGap(sec: number): void {
+    this.#sentenceGapSec = sec;
     this.ttsEdgeClient.setSentenceGap(sec);
     this.ttsReadestClient.setSentenceGap(sec);
     this.ttsCustomClient.setSentenceGap(sec);
+    this.#routedClient.setSentenceGap(sec);
   }
 
   // Paragraph-to-paragraph gap of every synthesized voice, in wall-clock
@@ -1690,6 +1795,7 @@ export class TTSController extends EventTarget {
     this.ttsEdgeClient.setParagraphGap(sec);
     this.ttsReadestClient.setParagraphGap(sec);
     this.ttsCustomClient.setParagraphGap(sec);
+    this.#routedClient.setParagraphGap(sec);
   }
 
   // Abortable delay inserted before auto-advancing to the next paragraph.
@@ -2193,9 +2299,13 @@ export class TTSController extends EventTarget {
     }
 
     const ssmls: string[] = [];
+    const filterMode = this.#effectiveLangFilter();
     for (const raw of rawSsmls) {
       const ssml = await this.#preprocessSSML(raw);
       if (!ssml) break;
+      if (filterMode !== 'all' && this.#parseMarks(ssml, { forPreload: true }).marks.length === 0) {
+        continue;
+      }
       ssmls.push(ssml);
     }
     // In reading order, one after another: a windowed provider queues preloads
@@ -2395,7 +2505,35 @@ export class TTSController extends EventTarget {
           this.#nossmlCnt = 0;
         }
 
-        const { plainText, marks } = this.#parseMarks(ssml);
+        let { plainText, marks } = this.#parseMarks(ssml);
+        const filterMode = this.#effectiveLangFilter();
+        if (!oneTime && filterMode !== 'all' && (!plainText || marks.length === 0)) {
+          const tts = this.#getTts();
+          while (tts && (!plainText || marks.length === 0)) {
+            if (signal.aborted) return;
+            const rawNext = tts.next();
+            if (!rawNext) {
+              // End of section reached while skipping non-target-language paragraphs.
+              this.#nossmlCnt = 0;
+              resolve();
+              if (this.stopAtChapterEnd && !this.#adjacentChunkAnchor(1)) {
+                await this.#stopAtChapterBoundary();
+                return;
+              }
+              await this.#handleNavigationWithoutSSML(
+                () => this.#initTTSForNextSection(),
+                true,
+                undefined,
+                true,
+              );
+              return;
+            }
+            const nextProcessed = await this.#preprocessSSML(rawNext);
+            if (!nextProcessed) continue;
+            ssml = nextProcessed;
+            ({ plainText, marks } = this.#parseMarks(ssml));
+          }
+        }
         // A step mode speaks one sentence per utterance, so the engine stops
         // exactly where the sentence does.
         const stepped = !oneTime && this.#stepsBySentence();
@@ -2867,6 +3005,22 @@ export class TTSController extends EventTarget {
     await this.#handleNavigationWithSSML(ssml, playing);
   }
 
+  async #stepFilteredSSML(
+    direction: 'next' | 'prev',
+    paused: boolean,
+    initial: string | undefined,
+  ): Promise<string | undefined> {
+    let ssml = initial;
+    if (this.#effectiveLangFilter() === 'all') return ssml;
+    const tts = this.#getTts();
+    while (ssml) {
+      const processed = await this.#preprocessSSML(ssml);
+      if (processed && this.#parseMarks(processed).marks.length > 0) return ssml;
+      ssml = direction === 'next' ? tts?.next(paused) : tts?.prev(paused);
+    }
+    return undefined;
+  }
+
   // goto previous mark/paragraph
   async backward(byMark = false) {
     if (this.usesAudioTransport()) {
@@ -2888,11 +3042,12 @@ export class TTSController extends EventTarget {
     const tts = this.#getTts();
     // Mark navigation needs a current paragraph. resume() positions a fresh
     // iterator without resetting an existing position; empty sections return no SSML.
-    const ssml = byMark
+    const rawSsml = byMark
       ? tts?.resume()
         ? tts.prevMark(!isPlaying)
         : undefined
       : tts?.prev(!isPlaying);
+    const ssml = byMark ? rawSsml : await this.#stepFilteredSSML('prev', !isPlaying, rawSsml);
     if (!ssml) {
       await this.#handleNavigationWithoutSSML(
         () => this.#initTTSForPrevSection(),
@@ -2933,11 +3088,12 @@ export class TTSController extends EventTarget {
     const tts = this.#getTts();
     // Mark navigation needs a current paragraph. resume() positions a fresh
     // iterator without resetting an existing position; empty sections return no SSML.
-    const ssml = byMark
+    const rawSsml = byMark
       ? tts?.resume()
         ? tts.nextMark(!isPlaying)
         : undefined
       : tts?.next(!isPlaying);
+    const ssml = byMark ? rawSsml : await this.#stepFilteredSSML('next', !isPlaying, rawSsml);
     if (!ssml) {
       // the end of a chunk is not the end of the chapter
       if (isAutoAdvance && isPlaying && this.stopAtChapterEnd && !this.#adjacentChunkAnchor(1)) {
@@ -2960,7 +3116,7 @@ export class TTSController extends EventTarget {
     // global one; the book's own narration wins over both.
     const preferred = TTSUtils.getPreferredClientForLang(lang);
     const languageClient = this.#availableClients.find((client) => client.name === preferred);
-    if (languageClient && !this.narrationActive) this.ttsClient = languageClient;
+    if (languageClient && !this.narrationActive) this.#baseClient = languageClient;
     // Readest Voice is a remembered choice, never a default: for a book in a
     // language it has no voice for, the default engine reads instead, and the
     // choice stays remembered for books it can read.
@@ -2971,11 +3127,12 @@ export class TTSController extends EventTarget {
           !voice.disabled && (voice.lang === MULTILINGUAL_LANG || isSameLang(voice.lang, lang)),
       );
     if (
-      (this.ttsClient === this.ttsReadestClient && !speaks(this.ttsReadestVoices)) ||
-      (this.ttsClient === this.ttsCustomClient && !speaks(this.ttsCustomVoices))
+      (this.#baseClient === this.ttsReadestClient && !speaks(this.ttsReadestVoices)) ||
+      (this.#baseClient === this.ttsCustomClient && !speaks(this.ttsCustomVoices))
     ) {
-      this.ttsClient = this.ttsEdgeClient.initialized ? this.ttsEdgeClient : this.ttsWebClient;
+      this.#baseClient = this.ttsEdgeClient.initialized ? this.ttsEdgeClient : this.ttsWebClient;
     }
+    this.#syncActiveClient();
     this.setPrimaryLang(lang);
   }
 
@@ -2986,6 +3143,7 @@ export class TTSController extends EventTarget {
     if (this.ttsWebClient.initialized) this.ttsWebClient.setPrimaryLang(lang);
     if (this.ttsNativeClient?.initialized) this.ttsNativeClient?.setPrimaryLang(lang);
     if (this.ttsMediaOverlayClient.initialized) this.ttsMediaOverlayClient.setPrimaryLang(lang);
+    this.#routedClient.syncPrimaryLang(lang);
   }
 
   async setRate(rate: number) {
@@ -2995,6 +3153,9 @@ export class TTSController extends EventTarget {
     this.ttsRate = rate;
     this.#sectionTimeline?.setRate(rate);
     await this.ttsClient.setRate(this.ttsRate);
+    if (this.ttsClient !== this.#routedClient) {
+      this.#routedClient.syncRate(this.ttsRate);
+    }
   }
 
   async getVoices(lang: string) {
@@ -3051,7 +3212,8 @@ export class TTSController extends EventTarget {
       this.ttsMediaOverlayClient.invalidatePlayback();
       this.#useNarration = wantsNarration;
       if (wantsNarration) await this.ttsMediaOverlayClient.init();
-      this.ttsClient = wantsNarration ? this.ttsMediaOverlayClient : this.ttsWebClient;
+      this.#baseClient = wantsNarration ? this.ttsMediaOverlayClient : this.ttsWebClient;
+      this.#syncActiveClient();
       await this.#rebuildTextSource();
     }
     if (wantsNarration) {
@@ -3079,36 +3241,37 @@ export class TTSController extends EventTarget {
       (voice) => (voiceId === '' || voice.id === voiceId) && !voice.disabled,
     );
     if (useCustomTTS) {
-      this.ttsClient = this.ttsCustomClient;
-      await this.ttsClient.setRate(this.ttsRate);
+      this.#baseClient = this.ttsCustomClient;
+      await this.#baseClient.setRate(this.ttsRate);
     } else if (useReadestTTS) {
-      this.ttsClient = this.ttsReadestClient;
-      await this.ttsClient.setRate(this.ttsRate);
+      this.#baseClient = this.ttsReadestClient;
+      await this.#baseClient.setRate(this.ttsRate);
     } else if (useEdgeTTS) {
-      this.ttsClient = this.ttsEdgeClient;
-      await this.ttsClient.setRate(this.ttsRate);
+      this.#baseClient = this.ttsEdgeClient;
+      await this.#baseClient.setRate(this.ttsRate);
     } else if (useNativeTTS) {
       if (!this.ttsNativeClient) {
         throw new Error('Native TTS client is not available');
       }
-      this.ttsClient = this.ttsNativeClient;
-      await this.ttsClient.setRate(this.ttsRate);
+      this.#baseClient = this.ttsNativeClient;
+      await this.#baseClient.setRate(this.ttsRate);
     } else {
-      this.ttsClient = this.ttsWebClient;
-      await this.ttsClient.setRate(this.ttsRate);
+      this.#baseClient = this.ttsWebClient;
+      await this.#baseClient.setRate(this.ttsRate);
     }
     // Remembered for the book's language too, so it reads that language next time.
-    TTSUtils.setPreferredClient(this.ttsClient.name, this.ttsLang);
-    TTSUtils.setPreferredVoice(this.ttsClient.name, lang, voiceId);
+    TTSUtils.setPreferredClient(this.#baseClient.name, this.ttsLang);
+    TTSUtils.setPreferredVoice(this.#baseClient.name, lang, voiceId);
     // A multilingual voice reads any language, but a voice picked earlier for
     // the book's language comes first: replace that one too (#7430).
     if (lang === MULTILINGUAL_LANG) {
-      TTSUtils.setPreferredVoice(this.ttsClient.name, this.ttsLang, voiceId);
+      TTSUtils.setPreferredVoice(this.#baseClient.name, this.ttsLang, voiceId);
     }
-    await this.ttsClient.setVoice(voiceId);
+    await this.#baseClient.setVoice(voiceId);
+    this.#syncActiveClient();
     // A different voice speaks at a different pace: re-estimate the timeline
     // under the new voice (measured durations are keyed per voice already).
-    this.#sectionTimeline?.setVoice(this.ttsClient.getVoiceId());
+    this.#sectionTimeline?.setVoice(this.#baseClient.getVoiceId());
   }
 
   getVoiceId() {
@@ -3542,5 +3705,6 @@ export class TTSController extends EventTarget {
     if (this.ttsMediaOverlayClient.initialized) {
       await this.ttsMediaOverlayClient.shutdown();
     }
+    await this.#routedClient.shutdown();
   }
 }

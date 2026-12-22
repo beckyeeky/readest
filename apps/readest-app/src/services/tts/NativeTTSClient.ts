@@ -244,6 +244,54 @@ export class NativeTTSClient implements TTSClient {
     }
   }
 
+  async *speakMarkOverride(
+    mark: TTSMark,
+    signal: AbortSignal,
+    opts: { voiceId?: string; rate?: number; pitch?: number },
+  ): AsyncGenerator<TTSMessageEvent> {
+    if (signal.aborted) {
+      yield { code: 'error', message: 'Aborted' } as TTSMessageEvent;
+      return;
+    }
+    const prevRate = this.#rate;
+    const prevPitch = this.#pitch;
+    const hasRateOverride = opts.rate !== undefined && opts.rate > 0;
+    const hasPitchOverride = opts.pitch !== undefined && opts.pitch > 0;
+    try {
+      if (hasRateOverride) {
+        const isLinux = this.controller?.appService?.isLinuxApp ?? getOSPlatform() === 'linux';
+        const nativeRate = isLinux ? opts.rate! : parseFloat(Math.pow(opts.rate!, 2.5).toFixed(2));
+        this.#rate = nativeRate;
+        await invoke('plugin:native-tts|set_rate', { payload: { rate: nativeRate } });
+      }
+      if (hasPitchOverride) {
+        this.#pitch = opts.pitch!;
+        await invoke('plugin:native-tts|set_pitch', { payload: { pitch: opts.pitch! } });
+      }
+      const resolvedVoiceId = opts.voiceId || (await this.getVoiceIdFromLang(mark.language));
+      if (resolvedVoiceId) this.#currentVoiceId = resolvedVoiceId;
+      this.#speakingLang = mark.language;
+      for await (const ev of this.speakMark(mark, false, signal, resolvedVoiceId || undefined)) {
+        if (signal.aborted) {
+          yield { code: 'error', message: 'Aborted' } as TTSMessageEvent;
+          return;
+        }
+        yield ev;
+      }
+    } finally {
+      if (hasRateOverride) {
+        this.#rate = prevRate;
+        await invoke('plugin:native-tts|set_rate', { payload: { rate: prevRate } }).catch(() => {});
+      }
+      if (hasPitchOverride) {
+        this.#pitch = prevPitch;
+        await invoke('plugin:native-tts|set_pitch', { payload: { pitch: prevPitch } }).catch(
+          () => {},
+        );
+      }
+    }
+  }
+
   async getVoiceIdFromLang(lang: string) {
     const preferredVoiceId = TTSUtils.getPreferredVoice(this.name, lang);
     const preferredVoice = this.#voices.find((v) => v.id === preferredVoiceId);

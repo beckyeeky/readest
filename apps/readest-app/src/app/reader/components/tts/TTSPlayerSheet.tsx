@@ -43,7 +43,8 @@ import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { formatPlaybackTime } from '@/utils/time';
 import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { getBookProgress } from '@/store/readerProgressStore';
-import { MULTILINGUAL_LANG } from '@/services/tts/types';
+import { MULTILINGUAL_LANG, type TTSLangFilterMode } from '@/services/tts/types';
+import { DEFAULT_TTS_LANG_ROUTING_CONFIG } from '@/services/tts/langRouting';
 import { getPagePreviewText, getSampleText } from '@/services/tts/voicePreviewText';
 import Dialog from '@/components/Dialog';
 import {
@@ -874,6 +875,49 @@ const TTSPlayerSheet = ({
               </button>
             )}
           </div>
+          {!isNarrating && !audioTransport && viewSettings?.ttsMultiLangRouting?.enabled && (
+            <div
+              role='group'
+              aria-label={_('Language Filter')}
+              className='not-eink:bg-base-200 eink-bordered flex w-full gap-1 rounded-xl p-1'
+            >
+              {(
+                [
+                  ['all', _('All Languages')],
+                  ['zh', _('Chinese Only')],
+                  ['en', _('English Only')],
+                ] as const
+              ).map(([mode, label]) => {
+                const current = viewSettings.ttsMultiLangRouting ?? DEFAULT_TTS_LANG_ROUTING_CONFIG;
+                const active = (current.filterMode ?? 'all') === mode;
+                return (
+                  <button
+                    key={mode}
+                    type='button'
+                    aria-pressed={active}
+                    onClick={() =>
+                      saveViewSettings(
+                        envConfig,
+                        bookKey,
+                        'ttsMultiLangRouting',
+                        { ...current, filterMode: mode as TTSLangFilterMode },
+                        false,
+                        false,
+                      )
+                    }
+                    className={clsx(
+                      'flex-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+                      active
+                        ? 'bg-base-100 text-base-content eink-bordered not-eink:shadow-xs'
+                        : 'text-base-content/60 hover:text-base-content',
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {!isNarrating && downloads.supported && downloads.chapters.length > 0 && (
             <button
               type='button'

@@ -3165,5 +3165,19 @@
   "Right Stick Down": "右摇杆下",
   "Your latest changes could not be saved. Try again before closing?": "最新更改未能保存。关闭前要重试吗？",
   "Retry with Other AI Translators": "使用其他 AI 翻译器重试",
-  "Retrying sends book text to your other AI translators, which may charge for it.": "重试时会将书籍文本发送给你的其他 AI 翻译器，可能产生费用。"
+  "Retrying sends book text to your other AI translators, which may charge for it.": "重试时会将书籍文本发送给你的其他 AI 翻译器，可能产生费用。",
+  "Multi-language Voice Routing": "多语言分音色朗读",
+  "Automatically switch TTS engine, voice, and speed by paragraph language": "按段落语言自动切换 TTS 语音引擎、音色与语速",
+  "Language Filter": "朗读语言过滤",
+  "All Languages": "全部朗读",
+  "Chinese Only": "仅读中文",
+  "English Only": "仅读英文",
+  "Global Default": "全局默认",
+  "Use Global Default Voice": "使用全局默认音色",
+  "Speed Override": "语速覆盖",
+  "Follow Global Speed": "跟随全局语速",
+  "Other Languages": "其他语言",
+  "Configure voice for another language": "为其他语言配置音色",
+  "Custom TTS": "自定义 TTS",
+  "System TTS": "系统 TTS"
 }
