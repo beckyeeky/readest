@@ -1,0 +1,282 @@
+name: Build Android Custom APK
+
+on:
+  push:
+    branches:
+      - custom
+    tags:
+      - 'custom-*'
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Target Android ABI'
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - armv7
+          - all
+      app_name:
+        description: 'Android launcher app display name'
+        type: string
+        default: 'Readest+'
+      publish_release:
+        description: 'Create or update GitHub Release with the built APK(s)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-android-custom-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      app_name: ${{ steps.meta.outputs.app_name }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            apps/readest-app/package.json
+          persist-credentials: false
+
+      - name: Compute build metadata and matrix
+        id: meta
+        env:
+          INPUT_ARCH: ${{ inputs.arch || 'arm64' }}
+          INPUT_APP_NAME: ${{ inputs.app_name || 'Readest+' }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./apps/readest-app/package.json').version")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v${version}-custom" >> "$GITHUB_OUTPUT"
+          echo "app_name=${INPUT_APP_NAME}" >> "$GITHUB_OUTPUT"
+
+          case "$INPUT_ARCH" in
+            arm64)
+              matrix='[{"arch":"arm64","rust_target":"aarch64-linux-android","android_args":"-t aarch64"}]'
+              ;;
+            armv7)
+              matrix='[{"arch":"armv7","rust_target":"armv7-linux-androideabi","android_args":"-t armv7"}]'
+              ;;
+            all)
+              matrix='[{"arch":"arm64","rust_target":"aarch64-linux-android","android_args":"-t aarch64"},{"arch":"armv7","rust_target":"armv7-linux-androideabi","android_args":"-t armv7"}]'
+              ;;
+            *)
+              echo "::error::Unsupported arch: $INPUT_ARCH"
+              exit 1
+              ;;
+          esac
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        config: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize git submodules
+        run: git submodule update --init --recursive
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;28.2.13676358"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: custom-android-gradle-${{ hashFiles('apps/readest-app/src-tauri/gen/android/app/build.gradle.kts', 'apps/readest-app/src-tauri/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: |
+            custom-android-gradle-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Setup vendor assets
+        run: pnpm --filter @readest/readest-app setup-vendors
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: ${{ matrix.config.rust_target }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          key: custom-android-${{ matrix.config.arch }}-cargo
+
+      - name: Create .env.local for Tauri build
+        run: |
+          echo "NEXT_PUBLIC_APP_PLATFORM=tauri" > apps/readest-app/.env.local
+
+      - name: Build and sign Android APK
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          APP_NAME: ${{ needs.prepare.outputs.app_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.config.arch }}
+          ANDROID_ARGS: ${{ matrix.config.android_args }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$ANDROID_KEY_BASE64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing ANDROID_KEY_BASE64, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD repository secrets."
+            exit 1
+          fi
+
+          cd apps/readest-app/
+          rm -rf src-tauri/gen/android
+          pnpm tauri android init
+          pnpm tauri icon ../../data/icons/readest-book.png
+          git checkout .
+
+          # Update generated (untracked) Android app display name so it stands out alongside official Readest
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/gen/android/app/src/main/res/values/strings.xml";
+            const name = process.env.APP_NAME || "Readest+";
+            const escaped = name
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/"/g, "\\\"")
+              .replace(/\x27/g, "\\\x27");
+            let xml = fs.readFileSync(p, "utf8");
+            for (const key of ["app_name", "main_activity_title", "title_activity_main"]) {
+              xml = xml.replace(
+                new RegExp(`(<string name="${key}">)[^<]*(</string>)`),
+                `$1${escaped}$2`,
+              );
+            }
+            fs.writeFileSync(p, xml);
+            console.log("Updated strings.xml:\n" + xml);
+          '
+
+          # Decode and verify permanent signing keystore before building
+          pushd src-tauri/gen/android
+          printf '%s' "$ANDROID_KEY_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/keystore.p12"
+          keytool -list \
+            -keystore "$RUNNER_TEMP/keystore.p12" \
+            -storepass "$ANDROID_KEY_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" > /dev/null
+          echo "✅ Verified Android signing keystore"
+
+          printf 'keyAlias=%s\npassword=%s\nstoreFile=%s/keystore.p12\n' \
+            "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" "$RUNNER_TEMP" > keystore.properties
+          popd
+
+          apk="ReadestCustom_${VERSION}_${ARCH}.apk"
+          pnpm tauri android build ${ANDROID_ARGS}
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$apk"
+
+          # Verify APK signature
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$apk"
+          else
+            echo "::warning::apksigner not found under ANDROID_HOME/build-tools; skipping apksigner verify"
+          fi
+
+          sha256sum "$apk" > "${apk}.sha256"
+          ls -lh "$apk" "${apk}.sha256"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: readest-android-${{ matrix.config.arch }}
+          path: |
+            apps/readest-app/ReadestCustom_${{ needs.prepare.outputs.version }}_${{ matrix.config.arch }}.apk
+            apps/readest-app/ReadestCustom_${{ needs.prepare.outputs.version }}_${{ matrix.config.arch }}.apk.sha256
+          retention-days: 30
+
+  publish-release:
+    needs: [prepare, build-android]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: readest-android-*
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_NAME: ${{ needs.prepare.outputs.app_name }}
+        run: |
+          set -euo pipefail
+          ls -lh artifacts/
+
+          NOTES=$(cat <<EOF
+          Custom Android build of Readest **v${VERSION}** (\`${APP_NAME}\`, package ID \`com.beckyeeky.readest\`).
+
+          ### Included Changes
+          - Unlocked all local premium features (Offline TTS Audio Cache, Custom OpenAI-compatible TTS Services, Custom Translators, WebDAV/Third-Party Cloud Sync, Audiobookshelf Offline Downloads, Anki Integration, Nearby BookDrop Pairing) — works both signed out and signed in.
+          - Independent Android \`applicationId\` (\`com.beckyeeky.readest\`) so it installs alongside official Readest.
+          - Signed with a persistent release keystore for seamless in-place upgrades.
+
+          ### Checksums
+          \`\`\`
+          $(cat artifacts/*.sha256)
+          \`\`\`
+          EOF
+          )
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Readest Custom v${VERSION} (Android)" \
+              --notes "$NOTES"
+            gh release upload "$TAG" artifacts/*.apk artifacts/*.sha256 \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create "$TAG" artifacts/*.apk artifacts/*.sha256 \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Readest Custom v${VERSION} (Android)" \
+              --notes "$NOTES"
+          fi
