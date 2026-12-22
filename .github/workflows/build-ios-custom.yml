@@ -23,14 +23,13 @@ on:
         type: boolean
         default: true
       runner:
-        description: 'macOS GitHub Actions runner image'
+        description: 'macOS GitHub Actions runner image (requires Xcode 26+ / iOS 26 SDK)'
         type: choice
-        default: macos-15-intel
+        default: macos-26-intel
         options:
-          - macos-15-intel
           - macos-26-intel
-          - macos-15
           - macos-26
+          - macos-latest
 
 concurrency:
   group: build-ios-custom-${{ github.ref }}
@@ -41,7 +40,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,8 +50,14 @@ jobs:
       - name: Initialize git submodules
         run: git submodule update --init --recursive
 
-      - name: Inspect Xcode and iOS environment
+      - name: Select latest Xcode 26+ and inspect iOS environment
         run: |
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
           xcodebuild -version
           xcrun simctl list runtimes | head -n 30
 
@@ -76,6 +81,16 @@ jobs:
           key: custom-ios-arm64-cargo
           cache-on-failure: true
 
+      - name: Clear stale swift-rs plugin cache on Xcode version change
+        run: |
+          XCODE_VER=$(xcodebuild -version | tr '\n' ' ')
+          if [ "$(cat target/.xcode-version 2>/dev/null || true)" != "$XCODE_VER" ]; then
+            echo "Xcode changed to [$XCODE_VER]; clearing cached tauri* Swift plugin build dirs (keeping Rust deps cache)"
+            rm -rf target/aarch64-apple-ios/release/build/tauri* target/aarch64-apple-ios/release/.fingerprint/tauri*
+            mkdir -p target
+            printf '%s' "$XCODE_VER" > target/.xcode-version
+          fi
+
       - name: Cache Next.js build cache
         uses: actions/cache@v4
         with:
@@ -96,15 +111,14 @@ jobs:
           restore-keys: |
             custom-ios-spm-${{ runner.os }}-
 
-      - name: Install xcodegen
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      - name: Install prebuilt xcodegen
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
+          set -euo pipefail
+          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/xcodegen/bin/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
 
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
