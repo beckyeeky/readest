@@ -43,6 +43,7 @@ import {
 import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useAutoFocus } from '@/hooks/useAutoFocus';
 import { useTranslation } from '@/hooks/useTranslation';
+import { applyHiddenLanguages } from '@/utils/hiddenLanguages';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { bookOrbitProgressProvider } from '../hooks/bookOrbitProgressProvider';
 import { grimmoryProgressProvider } from '../hooks/grimmoryProgressProvider';
@@ -750,6 +751,7 @@ const FoliateViewer: React.FC<{
       applyThemeModeClass(detail.doc, useThemeStore.getState().isDarkMode);
       applyScrollModeClass(detail.doc, viewSettings.scrolled || false);
       applyEinkModeAttribute(detail.doc, viewSettings.isEink || false);
+      applyHiddenLanguages(detail.doc, viewSettings.hiddenLanguages);
       if (viewRef.current) applyOrientationMedia(detail.doc, isLandscapeBox(viewRef.current));
       if (!bookData?.isFixedLayout) ignoreTableCellPercentInsets(detail.doc);
       applyScrollbarStyle(document, viewSettings.hideScrollbar || false);

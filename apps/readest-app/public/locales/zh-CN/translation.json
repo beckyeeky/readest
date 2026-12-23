@@ -3200,5 +3200,13 @@
   "Paste one voice per line or separated by commas. Optional alias: voice_id=Alias": "每行一个音色或用逗号分隔，支持「音色ID=别名」格式",
   "Leave empty to auto-fetch from the service or use its default voices, or add multiple voices to manage them here.": "留空将自动从服务拉取或使用默认音色；也可以在此添加或导入多个音色统一管理。",
   "{{count}} voices": "{{count}} 个音色",
-  "No voices found from service": "未从服务获取到音色"
+  "No voices found from service": "未从服务获取到音色",
+  "Bilingual Display": "双语显示",
+  "Hide Languages": "隐藏语言",
+  "Hide paragraphs in selected languages in bilingual books without deleting content": "在双语书中隐藏所选语言的段落（不删除原文，不影响划线与书签）",
+  "Show All": "显示全部",
+  "Routing Language": "配置语言",
+  "Per-Language Voices": "分音色",
+  "More TTS Settings": "更多朗读设置",
+  "{{language}} Only": "仅读{{language}}"
 }

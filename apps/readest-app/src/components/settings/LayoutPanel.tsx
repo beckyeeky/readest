@@ -27,6 +27,7 @@ import {
 } from './primitives';
 import NumberInput from './NumberInput';
 import ColorInput from './theme/ColorInput';
+import HiddenLanguagesControl from './HiddenLanguagesControl';
 import { Toggle } from '../primitives/toggle';
 
 const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
@@ -105,6 +106,9 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
   const [headerFooterBgOpacity, setHeaderFooterBgOpacity] = useState(
     viewSettings.headerFooterBgOpacity,
   );
+  const [hiddenLanguages, setHiddenLanguages] = useState<string[]>(
+    viewSettings.hiddenLanguages ?? [],
+  );
   // The stored fields carry both the mode and the color, so the last hex the
   // reader picked has to survive a trip through Auto/None to come back on the
   // next Custom without resetting to gray.
@@ -162,6 +166,8 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
       headerFooterBackground: setHeaderFooterBackground,
       headerFooterBgOpacity: setHeaderFooterBgOpacity,
     });
+    setHiddenLanguages([]);
+    void saveViewSettings(envConfig, bookKey, 'hiddenLanguages', []);
   };
 
   useEffect(() => {
@@ -976,6 +982,17 @@ const LayoutPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRese
             step={0.05}
           />
         )}
+      </BoxedList>
+
+      <BoxedList title={_('Bilingual Display')} data-setting-id='settings.layout.hiddenLanguages'>
+        <HiddenLanguagesControl
+          bookKey={bookKey}
+          value={hiddenLanguages}
+          onChange={(next) => {
+            setHiddenLanguages(next);
+            void saveViewSettings(envConfig, bookKey, 'hiddenLanguages', next);
+          }}
+        />
       </BoxedList>
     </div>
   );

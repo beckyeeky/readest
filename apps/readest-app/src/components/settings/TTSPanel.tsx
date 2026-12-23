@@ -386,6 +386,12 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
                   { value: 'all', label: _('All Languages') },
                   { value: 'zh', label: _('Chinese Only') },
                   { value: 'en', label: _('English Only') },
+                  ...Object.keys(ttsMultiLangRouting.routes)
+                    .filter((code) => code !== 'zh' && code !== 'en')
+                    .map((code) => ({
+                      value: code,
+                      label: _('{{language}} Only', { language: getVoiceLanguageName(code) }),
+                    })),
                 ]}
               />
             </SettingsRow>

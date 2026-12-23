@@ -518,6 +518,8 @@ export interface TranslatorConfig {
   translationOpacity: number;
   /** Hide the translations a bilingual book carries (Immersive Translate exports). */
   hideEmbeddedTranslation: boolean;
+  /** Primary language codes to hide visually in bilingual books (e.g. `['en']`). */
+  hiddenLanguages?: string[];
 }
 
 export type TranslationFont = '' | 'serif' | 'sans-serif' | 'monospace';

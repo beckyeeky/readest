@@ -1239,6 +1239,7 @@ const getTranslationStyles = (viewSettings: ViewSettings) => `
     ${getTranslatedTextStyles(viewSettings)}
   }
   ${viewSettings.hideEmbeddedTranslation ? '.immersive-translate-target-wrapper { display: none !important; }' : ''}
+  ${viewSettings.hiddenLanguages?.length ? '[data-readest-lang-hidden="true"] { display: none !important; }' : ''}
   .translation-target-toc {
     display: block !important;
     overflow: hidden;

@@ -53,7 +53,7 @@ export type TTSMark = {
   language: string;
 };
 
-export type TTSLangFilterMode = 'all' | 'zh' | 'en';
+export type TTSLangFilterMode = 'all' | 'zh' | 'en' | (string & {});
 
 export interface TTSLangVoiceRoute {
   provider: string;

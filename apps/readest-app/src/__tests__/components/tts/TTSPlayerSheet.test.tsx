@@ -1227,4 +1227,74 @@ describe('TTSPlayerSheet', () => {
     expect(screen.getByLabelText('Previous Paragraph')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Guy' })).toBeNull();
   });
+
+  test('quick language filter pill auto-enables multi-language routing and saves filterMode', async () => {
+    const props = makeProps();
+    render(<TTSPlayerSheet {...props} />);
+    const zhOnly = await screen.findByRole('button', { name: 'Chinese Only' });
+    fireEvent.click(zhOnly);
+    expect(saveViewSettings).toHaveBeenCalledWith(
+      envConfig,
+      'b1',
+      'ttsMultiLangRouting',
+      expect.objectContaining({ enabled: true, filterMode: 'zh' }),
+      false,
+      false,
+    );
+    expect(zhOnly.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  test('enabling multi-language routing inside voice view binds separate voices per language', async () => {
+    const props = makeProps({
+      onGetVoices: vi.fn(async (lang: string) =>
+        lang === 'zh'
+          ? [
+              {
+                id: 'edge',
+                name: 'Edge TTS',
+                engine: 'edge-tts',
+                voices: [
+                  { id: 'zh-xiaoxiao', name: 'Xiaoxiao', lang: 'zh-CN', disabled: false },
+                ],
+              },
+            ]
+          : voiceGroups,
+      ),
+    });
+    render(<TTSPlayerSheet {...props} />);
+    fireEvent.click(screen.getByLabelText('Multi-language Voice Routing'));
+    const routingLang = (await screen.findByLabelText('Routing Language')) as HTMLSelectElement;
+
+    fireEvent.change(routingLang, { target: { value: 'zh' } });
+    fireEvent.click(await screen.findByText('Xiaoxiao'));
+    expect(saveViewSettings).toHaveBeenLastCalledWith(
+      envConfig,
+      'b1',
+      'ttsMultiLangRouting',
+      expect.objectContaining({
+        enabled: true,
+        routes: { zh: { provider: 'edge-tts', voice: 'zh-xiaoxiao' } },
+      }),
+      false,
+      false,
+    );
+
+    // Stays in the voice view so the reader can configure English immediately.
+    fireEvent.change(routingLang, { target: { value: 'en' } });
+    fireEvent.click(await screen.findByText('Guy'));
+    expect(saveViewSettings).toHaveBeenLastCalledWith(
+      envConfig,
+      'b1',
+      'ttsMultiLangRouting',
+      expect.objectContaining({
+        enabled: true,
+        routes: {
+          zh: { provider: 'edge-tts', voice: 'zh-xiaoxiao' },
+          en: { provider: 'edge-tts', voice: 'guy' },
+        },
+      }),
+      false,
+      false,
+    );
+  });
 });

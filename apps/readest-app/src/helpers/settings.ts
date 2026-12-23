@@ -5,6 +5,7 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { applyTranslationStyle, getStyles } from '@/utils/style';
+import { applyHiddenLanguages } from '@/utils/hiddenLanguages';
 
 /**
  * Resolve the effective background texture for the library page (issue #4743).
@@ -75,6 +76,9 @@ export const saveViewSettings = async <K extends keyof ViewSettings>(
       setViewSettings(bookKey, viewSettings);
       if (applyStyles) {
         const view = getView(bookKey);
+        for (const content of view?.renderer.getContents?.() ?? []) {
+          applyHiddenLanguages(content.doc, viewSettings.hiddenLanguages);
+        }
         view?.renderer.setStyles?.(getStyles(viewSettings));
         // Paragraph Mode shows its paragraph in the app's document, under these.
         applyTranslationStyle(viewSettings);

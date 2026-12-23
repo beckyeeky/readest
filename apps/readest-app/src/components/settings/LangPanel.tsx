@@ -44,6 +44,7 @@ import {
 import CustomDictionaries from './CustomDictionaries';
 import CustomTranslators from './CustomTranslators';
 import WordLensPanel from './WordLensPanel';
+import HiddenLanguagesControl from './HiddenLanguagesControl';
 import ColorInput from './theme/ColorInput';
 import { PiTranslate } from 'react-icons/pi';
 
@@ -88,6 +89,9 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   );
   const [hideEmbeddedTranslation, setHideEmbeddedTranslation] = useState(
     viewSettings.hideEmbeddedTranslation ?? false,
+  );
+  const [hiddenLanguages, setHiddenLanguages] = useState<string[]>(
+    viewSettings.hiddenLanguages ?? [],
   );
   // The color being dragged in the picker; saved only when the picker closes.
   const [colorDraft, setColorDraft] = useState<string | null>(null);
@@ -142,6 +146,8 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
       hideEmbeddedTranslation: setHideEmbeddedTranslation,
       replaceQuotationMarks: setReplaceQuotationMarks,
     });
+    setHiddenLanguages([]);
+    void saveViewSettings(envConfig, bookKey, 'hiddenLanguages', []);
   };
 
   useEffect(() => {
@@ -628,6 +634,16 @@ const LangPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
           checked={hideEmbeddedTranslation}
           onChange={() => setHideEmbeddedTranslation(!hideEmbeddedTranslation)}
         />
+        <div data-setting-id='settings.language.hiddenLanguages'>
+          <HiddenLanguagesControl
+            bookKey={bookKey}
+            value={hiddenLanguages}
+            onChange={(next) => {
+              setHiddenLanguages(next);
+              void saveViewSettings(envConfig, bookKey, 'hiddenLanguages', next);
+            }}
+          />
+        </div>
       </BoxedList>
 
       {(isCJKEnv() || view?.language.isCJK) && (

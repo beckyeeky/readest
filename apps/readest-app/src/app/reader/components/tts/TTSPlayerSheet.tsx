@@ -43,8 +43,15 @@ import { navigateToLogin, navigateToProfile } from '@/utils/nav';
 import { formatPlaybackTime } from '@/utils/time';
 import { useVoicePreview } from '@/hooks/useVoicePreview';
 import { getBookProgress } from '@/store/readerProgressStore';
-import { MULTILINGUAL_LANG, type TTSLangFilterMode } from '@/services/tts/types';
-import { DEFAULT_TTS_LANG_ROUTING_CONFIG } from '@/services/tts/langRouting';
+import {
+  MULTILINGUAL_LANG,
+  type TTSLangFilterMode,
+  type TTSLangRoutingConfig,
+} from '@/services/tts/types';
+import {
+  DEFAULT_TTS_LANG_ROUTING_CONFIG,
+  normalizePrimaryLang,
+} from '@/services/tts/langRouting';
 import { getPagePreviewText, getSampleText } from '@/services/tts/voicePreviewText';
 import Dialog from '@/components/Dialog';
 import {
@@ -52,6 +59,7 @@ import {
   SettingsInput,
   SettingsRow,
   SettingsSelect,
+  SettingsSwitchRow,
 } from '@/components/settings/primitives';
 import VoiceList, { getVoiceLanguageName } from '@/components/tts/VoiceList';
 import { TTSUtils } from '@/services/tts/TTSUtils';
@@ -231,11 +239,34 @@ const TTSPlayerSheet = ({
   // ('' for the language being read).
   const [voiceLanguage, setVoiceLanguage] = useState('');
   const [voiceQuery, setVoiceQuery] = useState('');
+  const [langRouting, setLangRouting] = useState<TTSLangRoutingConfig>(
+    viewSettings?.ttsMultiLangRouting ?? DEFAULT_TTS_LANG_ROUTING_CONFIG,
+  );
+  const [routingLang, setRoutingLang] = useState(
+    () => normalizePrimaryLang(ttsLang) || 'zh',
+  );
   const [rate, setRate] = useState(viewSettings?.ttsRate ?? 1.0);
   const [selectedVoice, setSelectedVoice] = useState('');
+  const multiLangEnabled = !!langRouting.enabled;
+  const activeRoute = langRouting.routes[routingLang];
+  const updateLangRouting = (next: TTSLangRoutingConfig) => {
+    setLangRouting(next);
+    void saveViewSettings(envConfig, bookKey, 'ttsMultiLangRouting', next, false, false);
+  };
+  const handleOpenTTSSettings = () => {
+    onClose();
+    const store = useSettingsStore.getState();
+    store.setSettingsDialogBookKey?.(bookKey);
+    store.setRequestedPanel?.('TTS');
+    store.setSettingsDialogOpen?.(true);
+  };
   // Previews read the page being read aloud, else a sample in the voice's
   // language; one stops reading first, and picking a voice then resumes it.
   const voicePreview = useVoicePreview((voice) => {
+    if (multiLangEnabled) {
+      const lang = voice.lang === MULTILINGUAL_LANG ? routingLang : voice.lang;
+      return { text: getSampleText(lang), lang };
+    }
     // The page is in the language being read.
     const pageText = voiceLanguage
       ? null
@@ -255,6 +286,41 @@ const TTSPlayerSheet = ({
     const languages = getBookLanguages(book).filter((lang) => !isSameLang(lang, ttsLang));
     return languages.length ? [ttsLang, ...languages] : [];
   }, [book, ttsLang]);
+  const routingLanguages = useMemo(() => {
+    const codes: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string) => {
+      const code = normalizePrimaryLang(raw);
+      if (!code || seen.has(code)) return;
+      seen.add(code);
+      codes.push(code);
+    };
+    ['zh', 'en', 'ja', 'ko', 'fr', 'de', 'es'].forEach(add);
+    add(ttsLang);
+    voiceLanguages.forEach(add);
+    Object.keys(langRouting.routes).forEach(add);
+    return codes;
+  }, [ttsLang, voiceLanguages, langRouting.routes]);
+  const filterModeOptions = useMemo(() => {
+    const options: Array<[TTSLangFilterMode, string]> = [
+      ['all', _('All Languages')],
+      ['zh', _('Chinese Only')],
+      ['en', _('English Only')],
+    ];
+    const extras = new Set<string>();
+    if (langRouting.filterMode && langRouting.filterMode !== 'all') {
+      const code = normalizePrimaryLang(langRouting.filterMode);
+      if (code && code !== 'zh' && code !== 'en') extras.add(code);
+    }
+    for (const raw of Object.keys(langRouting.routes)) {
+      const code = normalizePrimaryLang(raw);
+      if (code && code !== 'zh' && code !== 'en') extras.add(code);
+    }
+    for (const code of extras) {
+      options.push([code, _('{{language}} Only', { language: getVoiceLanguageName(code) })]);
+    }
+    return options;
+  }, [_, langRouting.filterMode, langRouting.routes]);
   const sectionLabel = useMemo(() => {
     if (activeSectionIndex === null || activeSectionIndex < 0) {
       return progress?.sectionLabel;
@@ -337,8 +403,17 @@ const TTSPlayerSheet = ({
     setRate(getViewSettings(bookKey)?.ttsRate ?? 1.0);
     setSelectedVoice(onGetVoiceId());
     setVoiceLanguage('');
+    setLangRouting(getViewSettings(bookKey)?.ttsMultiLangRouting ?? DEFAULT_TTS_LANG_ROUTING_CONFIG);
+    setRoutingLang(normalizePrimaryLang(ttsLang) || 'zh');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (viewSettings?.ttsMultiLangRouting) {
+      setLangRouting(viewSettings.ttsMultiLangRouting);
+    }
+  }, [isOpen, viewSettings?.ttsMultiLangRouting]);
 
   // Opened before the engine resolved its voice (on the first utterance, after
   // the clients are ready): pick it up then, without leaving the view the user
@@ -354,8 +429,10 @@ const TTSPlayerSheet = ({
     // language changed) must not overwrite its result.
     let current = true;
     const fetchVoices = async () => {
-      // Another language is read by the engine reading now: offer its voices only.
-      const groups = await onGetVoices(voiceLanguage || ttsLang, !!voiceLanguage);
+      const targetLang =
+        view === 'voice' && multiLangEnabled ? routingLang : voiceLanguage || ttsLang;
+      const singleEngine = view === 'voice' && multiLangEnabled ? false : !!voiceLanguage;
+      const groups = await onGetVoices(targetLang, singleEngine);
       if (current) setVoiceGroups(groups);
     };
     fetchVoices();
@@ -363,7 +440,7 @@ const TTSPlayerSheet = ({
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, ttsLang, voiceLanguage, clientsReady]);
+  }, [isOpen, ttsLang, voiceLanguage, clientsReady, view, multiLangEnabled, routingLang]);
 
   // The engine picker narrows the list to one section; the text filter (and
   // VoiceList's gender tabs) narrow it further. Same model as the Settings
@@ -422,6 +499,24 @@ const TTSPlayerSheet = ({
   }, [isPlaying, clearPausedReading]);
 
   const handleSelectVoice = (group: TTSVoicesGroup, voice: string, lang: string) => {
+    if (multiLangEnabled) {
+      if (!group.engine) return;
+      const existing = langRouting.routes[routingLang];
+      updateLangRouting({
+        ...langRouting,
+        enabled: true,
+        routes: {
+          ...langRouting.routes,
+          [routingLang]: {
+            provider: group.engine,
+            voice,
+            ...(existing?.rate !== undefined ? { rate: existing.rate } : {}),
+          },
+        },
+      });
+      voicePreview.stop();
+      return;
+    }
     // That language's default voice: the engine reading now speaks its coming
     // paragraphs with it, after any it has already prepared, and the sentence
     // being read keeps its voice.
@@ -875,47 +970,55 @@ const TTSPlayerSheet = ({
               </button>
             )}
           </div>
-          {!isNarrating && !audioTransport && viewSettings?.ttsMultiLangRouting?.enabled && (
-            <div
-              role='group'
-              aria-label={_('Language Filter')}
-              className='not-eink:bg-base-200 eink-bordered flex w-full gap-1 rounded-xl p-1'
-            >
-              {(
-                [
-                  ['all', _('All Languages')],
-                  ['zh', _('Chinese Only')],
-                  ['en', _('English Only')],
-                ] as const
-              ).map(([mode, label]) => {
-                const current = viewSettings.ttsMultiLangRouting ?? DEFAULT_TTS_LANG_ROUTING_CONFIG;
-                const active = (current.filterMode ?? 'all') === mode;
-                return (
-                  <button
-                    key={mode}
-                    type='button'
-                    aria-pressed={active}
-                    onClick={() =>
-                      saveViewSettings(
-                        envConfig,
-                        bookKey,
-                        'ttsMultiLangRouting',
-                        { ...current, filterMode: mode as TTSLangFilterMode },
-                        false,
-                        false,
-                      )
-                    }
-                    className={clsx(
-                      'flex-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
-                      active
-                        ? 'bg-base-100 text-base-content eink-bordered not-eink:shadow-xs'
-                        : 'text-base-content/60 hover:text-base-content',
-                    )}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+          {!isNarrating && !audioTransport && (
+            <div className='flex w-full items-center gap-2'>
+              <div
+                role='group'
+                aria-label={_('Language Filter')}
+                className='not-eink:bg-base-200 eink-bordered flex min-w-0 flex-1 flex-wrap gap-1 rounded-xl p-1'
+              >
+                {filterModeOptions.map(([mode, label]) => {
+                  const active =
+                    (langRouting.enabled ? (langRouting.filterMode ?? 'all') : 'all') === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type='button'
+                      aria-pressed={active}
+                      onClick={() =>
+                        updateLangRouting(
+                          mode === 'all'
+                            ? { ...langRouting, filterMode: 'all' }
+                            : { ...langRouting, enabled: true, filterMode: mode },
+                        )
+                      }
+                      className={clsx(
+                        'min-w-fit flex-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+                        active
+                          ? 'bg-base-100 text-base-content eink-bordered not-eink:shadow-xs'
+                          : 'text-base-content/60 hover:text-base-content',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type='button'
+                aria-label={_('Multi-language Voice Routing')}
+                onClick={() => {
+                  setVoiceSection('');
+                  setVoiceQuery('');
+                  if (!langRouting.enabled) {
+                    updateLangRouting({ ...langRouting, enabled: true });
+                  }
+                  setView('voice');
+                }}
+                className='not-eink:bg-base-200 eink-bordered text-base-content/80 hover:text-base-content shrink-0 rounded-xl px-2.5 py-2 text-xs font-medium'
+              >
+                {_('Per-Language Voices')}
+              </button>
             </div>
           )}
           {!isNarrating && downloads.supported && downloads.chapters.length > 0 && (
@@ -984,18 +1087,45 @@ const TTSPlayerSheet = ({
       {view === 'voice' && (
         <div className='settings-content flex w-full flex-col gap-4 pb-4 pt-1'>
           <BoxedList>
-            {voiceLanguages.length > 0 && (
-              <SettingsRow label={_('Language')}>
+            <SettingsSwitchRow
+              label={_('Multi-language Voice Routing')}
+              checked={multiLangEnabled}
+              onChange={() => {
+                voicePreview.stop();
+                setVoiceGroups([]);
+                updateLangRouting({ ...langRouting, enabled: !multiLangEnabled });
+              }}
+            />
+            {multiLangEnabled ? (
+              <SettingsRow label={_('Routing Language')}>
                 <SettingsSelect
-                  value={voiceLanguage || ttsLang}
-                  onChange={handleLanguageChange}
-                  ariaLabel={_('Language')}
-                  options={voiceLanguages.map((lang) => ({
+                  value={routingLang}
+                  onChange={(event) => {
+                    voicePreview.stop();
+                    setVoiceGroups([]);
+                    setRoutingLang(event.target.value);
+                  }}
+                  ariaLabel={_('Routing Language')}
+                  options={routingLanguages.map((lang) => ({
                     value: lang,
                     label: getVoiceLanguageName(lang),
                   }))}
                 />
               </SettingsRow>
+            ) : (
+              voiceLanguages.length > 0 && (
+                <SettingsRow label={_('Language')}>
+                  <SettingsSelect
+                    value={voiceLanguage || ttsLang}
+                    onChange={handleLanguageChange}
+                    ariaLabel={_('Language')}
+                    options={voiceLanguages.map((lang) => ({
+                      value: lang,
+                      label: getVoiceLanguageName(lang),
+                    }))}
+                  />
+                </SettingsRow>
+              )
             )}
             <SettingsRow label={_('Voice Engine')}>
               <SettingsSelect
@@ -1006,6 +1136,30 @@ const TTSPlayerSheet = ({
               />
             </SettingsRow>
           </BoxedList>
+          {multiLangEnabled && (
+            <div className='flex flex-wrap items-center justify-end gap-2'>
+              {activeRoute && (
+                <button
+                  type='button'
+                  onClick={() => {
+                    const nextRoutes = { ...langRouting.routes };
+                    delete nextRoutes[routingLang];
+                    updateLangRouting({ ...langRouting, routes: nextRoutes });
+                  }}
+                  className='btn btn-ghost btn-xs text-base-content/70'
+                >
+                  {_('Use Global Default Voice')}
+                </button>
+              )}
+              <button
+                type='button'
+                onClick={handleOpenTTSSettings}
+                className='btn btn-ghost btn-xs text-base-content/70'
+              >
+                {_('More TTS Settings')}
+              </button>
+            </div>
+          )}
           <div className='eink-bordered bg-base-100 focus-within:ring-base-content/15 eink:focus-within:ring-base-content flex h-9 w-full items-center rounded-lg focus-within:ring-2'>
             <MdSearch className='text-base-content/50 ms-3 h-4 w-4 shrink-0' />
             <input
@@ -1041,9 +1195,13 @@ const TTSPlayerSheet = ({
             groups={shownGroups}
             query={voiceQuery}
             selected={
-              voiceLanguage
-                ? (TTSUtils.getDefaultVoice(voiceLanguage) ?? { voiceId: '' })
-                : { voiceId: selectedVoice }
+              multiLangEnabled
+                ? activeRoute
+                  ? { engine: activeRoute.provider, voiceId: activeRoute.voice }
+                  : { voiceId: '' }
+                : voiceLanguage
+                  ? (TTSUtils.getDefaultVoice(voiceLanguage) ?? { voiceId: '' })
+                  : { voiceId: selectedVoice }
             }
             onSelect={(group, voice) => handleSelectVoice(group, voice.id, voice.lang)}
             onUpgrade={handleUpgrade}

@@ -630,6 +630,7 @@ export const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {
   translationColor: '',
   translationOpacity: 1,
   hideEmbeddedTranslation: false,
+  hiddenLanguages: [],
 };
 
 export const DEFAULT_NOTE_EXPORT_CONFIG: NoteExportConfig = {

@@ -190,5 +190,13 @@
   "Paste one voice per line or separated by commas. Optional alias: voice_id=Alias": "Paste one voice per line or separated by commas. Optional alias: voice_id=Alias",
   "Leave empty to auto-fetch from the service or use its default voices, or add multiple voices to manage them here.": "Leave empty to auto-fetch from the service or use its default voices, or add multiple voices to manage them here.",
   "{{count}} voices": "{{count}} voices",
-  "No voices found from service": "No voices found from service"
+  "No voices found from service": "No voices found from service",
+  "Bilingual Display": "Bilingual Display",
+  "Hide Languages": "Hide Languages",
+  "Hide paragraphs in selected languages in bilingual books without deleting content": "Hide paragraphs in selected languages in bilingual books without deleting content",
+  "Show All": "Show All",
+  "Routing Language": "Routing Language",
+  "Per-Language Voices": "Per-Language Voices",
+  "More TTS Settings": "More TTS Settings",
+  "{{language}} Only": "{{language}} Only"
 }
