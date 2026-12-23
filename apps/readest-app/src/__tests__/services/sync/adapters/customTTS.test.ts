@@ -83,4 +83,32 @@ describe('customTTSAdapter', () => {
       expect(customTTSAdapter.unpackRow(row({ ...fields, [missing]: undefined }), '')).toBeNull();
     }
   });
+
+  test('round-trips voiceProfiles and syncs clearing them to an empty array', () => {
+    const withProfiles: CustomTTSService = {
+      ...service,
+      voiceProfiles: [
+        {
+          voice: 'FunAudioLLM/CosyVoice2-0.5B:alex',
+          label: 'Alex',
+          lang: 'zh-CN',
+          model: 'FunAudioLLM/CosyVoice2-0.5B',
+          instructions: 'Warm.',
+        },
+        { voice: 'nova' },
+      ],
+    };
+    const packed = customTTSAdapter.pack(withProfiles);
+    expect(packed['voiceProfiles']).toEqual(withProfiles.voiceProfiles);
+    const unpacked = customTTSAdapter.unpackRow(row(packed, { replica_id: 's-1' }), '');
+    expect(unpacked?.voiceProfiles).toEqual(withProfiles.voiceProfiles);
+
+    const cleared = customTTSAdapter.pack({ ...withProfiles, voiceProfiles: [] });
+    expect(cleared['voiceProfiles']).toEqual([]);
+    const clearedUnpacked = customTTSAdapter.unpackRow(
+      row({ ...packed, ...cleared }, { replica_id: 's-1' }),
+      '',
+    );
+    expect(clearedUnpacked?.voiceProfiles).toEqual([]);
+  });
 });

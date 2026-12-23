@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
+import { getServiceVoiceProfiles } from '@/services/tts/providers/customVoiceProfiles';
 import { ensureCustomTTSServicesLoaded, useCustomTTSStore } from '@/store/customTTSStore';
 import { BoxedList, NavigationRow } from './primitives';
 import { AddButton } from './CustomTranslators';
@@ -44,14 +45,23 @@ const CustomTTSServices: React.FC<{ onBack: () => void }> = ({ onBack }) => {
       <div className='space-y-2'>
         {services.length > 0 && (
           <BoxedList cardClassName='overflow-hidden'>
-            {services.map((s) => (
-              <NavigationRow
-                key={s.id}
-                title={s.name}
-                status={[s.model, s.disabled ? _('Disabled') : ''].filter(Boolean).join(' · ')}
-                onClick={() => setEditing(s.id)}
-              />
-            ))}
+            {services.map((s) => {
+              const count = getServiceVoiceProfiles(s).length;
+              return (
+                <NavigationRow
+                  key={s.id}
+                  title={s.name}
+                  status={[
+                    s.model,
+                    count > 0 ? _('{{count}} voices', { count }) : '',
+                    s.disabled ? _('Disabled') : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  onClick={() => setEditing(s.id)}
+                />
+              );
+            })}
           </BoxedList>
         )}
         <div className='grid grid-cols-1'>

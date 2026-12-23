@@ -9,8 +9,9 @@
 
 import type { TTSWordBoundary } from '@/libs/edgeTTS';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
-import type { CustomTTSService } from '@/types/customTTS';
+import type { CustomTTSService, CustomTTSVoiceProfile } from '@/types/customTTS';
 import { MULTILINGUAL_LANG, type TTSVoice, type TTSVoicesGroup } from '../types';
+import { getServiceVoiceProfiles, resolveVoiceProfile } from './customVoiceProfiles';
 import {
   type SpeechProvider,
   SpeechSynthesisFatalError,
@@ -85,6 +86,119 @@ export const isElevenLabsService = (service: Pick<CustomTTSService, 'baseUrl'>):
   }
 };
 
+// SiliconFlow exposes user-uploaded voices at `/v1/audio/voice/list` (returning
+// `{ results: [{ uri, customName, model }] }`) and expects `<model>:<voice>` for
+// system preset voices on `/v1/audio/speech`.
+export const isSiliconFlowService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
+  try {
+    return /(^|\.)siliconflow\.(cn|com)$/.test(new URL(service.baseUrl).hostname);
+  } catch {
+    return false;
+  }
+};
+
+// Aliyun DashScope / Model Studio (百炼): CosyVoice uses SpeechSynthesizer HTTP
+// or duplex WebSocket (`/api-ws/v1/inference`); Qwen-TTS uses multimodal-generation.
+export const isDashScopeService = (service: Pick<CustomTTSService, 'baseUrl'>): boolean => {
+  try {
+    return /(^|\.)(dashscope(-intl)?\.aliyuncs\.com|maas\.aliyuncs\.com)$/.test(
+      new URL(service.baseUrl).hostname,
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const isDashScopeQwenTTSModel = (model?: string): boolean =>
+  /^qwen/i.test((model ?? '').trim());
+
+const isTauriRuntime = () => process.env['NEXT_PUBLIC_APP_PLATFORM'] === 'tauri';
+
+const dashScopeWsEndpoint = (service: Pick<CustomTTSService, 'baseUrl'>): string => {
+  const url = new URL(service.baseUrl);
+  const protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+  return `${protocol}//${url.host}/api-ws/v1/inference`;
+};
+
+const useDashScopeWebSocket = (
+  service: Pick<CustomTTSService, 'baseUrl'>,
+  model: string,
+): boolean =>
+  isDashScopeService(service) &&
+  !isDashScopeQwenTTSModel(model) &&
+  isTauriRuntime() &&
+  !service.baseUrl.includes('SpeechSynthesizer');
+
+const DASHSCOPE_QWEN_VOICES: ListedVoice[] = [
+  { name: 'Cherry', label: 'Cherry · 芊悦（阳光女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Serena', label: 'Serena · 苏瑶（温柔女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Ethan', label: 'Ethan · 晨煦（阳光男声）', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'Chelsie', label: 'Chelsie · 千雪（二次元女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Momo', label: 'Momo · 茉兔（俏皮女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Vivian', label: 'Vivian · 十三（清冷女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Moon', label: 'Moon · 月白（率性男声）', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'Maia', label: 'Maia · 四月（知性女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Kai', label: 'Kai · 凯（温和男声）', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'Jennifer', label: 'Jennifer · 詹妮弗（美式女声）', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'Ryan', label: 'Ryan · 甜茶（磁性男声）', gender: 'male', lang: MULTILINGUAL_LANG },
+];
+
+const DASHSCOPE_COSYVOICE_V2_VOICES: ListedVoice[] = [
+  { name: 'longxiaochun_v2', label: '龙小淳 V2 · 知性积极女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longxiaoxia_v2', label: '龙小夏 V2 · 沉稳权威女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longshu_v2', label: '龙书 V2 · 沉稳播音男', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'longcheng_v2', label: '龙橙 V2 · 智慧男声', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'longwan_v2', label: '龙婉 V2 · 温暖女声', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longyue_v2', label: '龙悦 V2 · 温柔女声', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longfeifei_v2', label: '龙菲菲 V2 · 甜美娇气女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longlaotie_v2', label: '龙老铁 V2 · 东北男声', gender: 'male', lang: 'zh-CN' },
+];
+
+const DASHSCOPE_COSYVOICE_V3_VOICES: ListedVoice[] = [
+  { name: 'longanyang', label: '龙安洋 · 阳光青年男', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'longanhuan', label: '龙安欢 · 欢脱元气女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longanhuan_v3', label: '龙安欢 V3 · 多方言元气女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longxiaochun_v3', label: '龙小淳 V3 · 知性积极女', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longanyun_v3', label: '龙安昀 V3 · 居家暖男', gender: 'male', lang: MULTILINGUAL_LANG },
+  { name: 'longhuhu_v3', label: '龙呼呼 V3 · 天真女童', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longpaopao_v3', label: '龙泡泡 V3 · 趣味童声', gender: 'female', lang: MULTILINGUAL_LANG },
+  { name: 'longjielidou_v3', label: '龙杰力豆 V3 · 阳光男童', gender: 'male', lang: MULTILINGUAL_LANG },
+];
+
+const dashScopePresetVoices = (service: Pick<CustomTTSService, 'model'>): ListedVoice[] => {
+  if (isDashScopeQwenTTSModel(service.model)) return DASHSCOPE_QWEN_VOICES;
+  if (/^cosyvoice-v2/i.test((service.model ?? '').trim())) return DASHSCOPE_COSYVOICE_V2_VOICES;
+  return DASHSCOPE_COSYVOICE_V3_VOICES;
+};
+
+const SILICONFLOW_SYSTEM_VOICES: {
+  id: string;
+  label: string;
+  gender: NonNullable<TTSVoice['gender']>;
+}[] = [
+  { id: 'alex', label: 'Alex · 沉稳男声', gender: 'male' },
+  { id: 'benjamin', label: 'Benjamin · 低沉男声', gender: 'male' },
+  { id: 'charles', label: 'Charles · 磁性男声', gender: 'male' },
+  { id: 'david', label: 'David · 欢快男声', gender: 'male' },
+  { id: 'anna', label: 'Anna · 沉稳女声', gender: 'female' },
+  { id: 'bella', label: 'Bella · 激情女声', gender: 'female' },
+  { id: 'claire', label: 'Claire · 温柔女声', gender: 'female' },
+  { id: 'diana', label: 'Diana · 欢快女声', gender: 'female' },
+];
+
+const SILICONFLOW_SYSTEM_VOICE_SET = new Set(SILICONFLOW_SYSTEM_VOICES.map((v) => v.id));
+
+const siliconFlowPresetVoices = (service: Pick<CustomTTSService, 'model'>): ListedVoice[] => {
+  const model = service.model?.trim();
+  return SILICONFLOW_SYSTEM_VOICES.map((voice) => ({
+    name: model ? `${model}:${voice.id}` : voice.id,
+    label: voice.label,
+    lang: MULTILINGUAL_LANG,
+    gender: voice.gender,
+    ...(model && { model }),
+  }));
+};
+
 // Statuses that no later request can get past (bad key, wrong URL or model).
 const FATAL_STATUSES = new Set([401, 403, 404]);
 // Statuses worth retrying; any other 4xx is about this sentence.
@@ -94,23 +208,38 @@ export const customVoiceId = (serviceId: string, voice: string) => `${serviceId}
 
 // A base URL pasted with the endpoint on it (`…/v1/audio/speech`) works too.
 const endpoint = (service: CustomTTSService, path: string) =>
-  `${service.baseUrl.replace(/(\/audio\/(speech|voices))?\/*$/, '')}${path}`;
+  `${service.baseUrl.replace(/(\/audio\/(speech|voices|voice\/list))?\/*$/, '')}${path}`;
 
-// MiMo's, Fish's and ElevenLabs' endpoints are known, so the path typed into
-// their base URL is ignored. ElevenLabs names the voice in the path.
-export const speechEndpoint = (service: CustomTTSService, voice = '{voice_id}') => {
+// MiMo's, Fish's, ElevenLabs' and DashScope's endpoints are known, so the path
+// typed into their base URL is ignored. ElevenLabs names the voice in the path.
+export const speechEndpoint = (
+  service: CustomTTSService,
+  voice = '{voice_id}',
+  modelOverride?: string,
+) => {
   if (isMiMoService(service)) return new URL('/v1/chat/completions', service.baseUrl).href;
   if (isFishService(service)) return new URL('/v1/tts/stream/with-timestamp', service.baseUrl).href;
   if (isElevenLabsService(service)) {
     return `${new URL(service.baseUrl).origin}/v1/text-to-speech/${voice}/with-timestamps`;
   }
+  if (isDashScopeService(service)) {
+    const model = modelOverride ?? service.model;
+    if (isDashScopeQwenTTSModel(model)) {
+      return `${new URL(service.baseUrl).origin}/api/v1/services/aigc/multimodal-generation/generation`;
+    }
+    if (useDashScopeWebSocket(service, model)) {
+      return dashScopeWsEndpoint(service);
+    }
+    return `${new URL(service.baseUrl).origin}/api/v1/services/audio/tts/SpeechSynthesizer`;
+  }
   return endpoint(service, '/audio/speech');
 };
 
-const voicesEndpoint = (service: CustomTTSService) =>
-  isElevenLabsService(service)
-    ? `${new URL(service.baseUrl).origin}/v1/voices`
-    : endpoint(service, '/audio/voices');
+const voicesEndpoint = (service: CustomTTSService) => {
+  if (isElevenLabsService(service)) return `${new URL(service.baseUrl).origin}/v1/voices`;
+  if (isSiliconFlowService(service)) return endpoint(service, '/audio/voice/list');
+  return endpoint(service, '/audio/voices');
+};
 
 // ElevenLabs refuses its key as a bearer token.
 const authHeaders = (service: CustomTTSService): Record<string, string> =>
@@ -126,7 +255,21 @@ interface ListedVoice {
   lang?: string;
   /** What the picker shows, when the service names the voice apart from its id. */
   label?: string;
+  gender?: TTSVoice['gender'];
+  model?: string;
+  instructions?: string;
 }
+
+const dedupeListedVoices = (voices: ListedVoice[]): ListedVoice[] => {
+  const seen = new Set<string>();
+  const out: ListedVoice[] = [];
+  for (const voice of voices) {
+    if (!voice.name || seen.has(voice.name)) continue;
+    seen.add(voice.name);
+    out.push(voice);
+  }
+  return out;
+};
 
 // Kokoro names a voice by language and gender (`zf_xiaobei`: Mandarin, female).
 const KOKORO_LANGS: Record<string, string> = {
@@ -153,19 +296,38 @@ const voiceLang = ({ name, lang }: ListedVoice): string =>
   lang ?? (/^[a-z][fm]_/.test(name) ? KOKORO_LANGS[name[0]!] : undefined) ?? MULTILINGUAL_LANG;
 
 // `{ voices: [...] }` of names (Kokoro-FastAPI) or of `{ id, name, lang }`
-// objects (`language` also read; ElevenLabs' id is `voice_id`). An object's id
-// is spoken with, its name shown.
+// objects (`language` also read; ElevenLabs' id is `voice_id`), as well as
+// SiliconFlow's `{ results: [{ uri, customName, model }] }`.
+// An object's id/uri is spoken with, its name/customName shown.
 const parseVoiceList = (body: unknown): ListedVoice[] => {
-  const list = (body as { voices?: unknown } | null)?.voices;
-  if (!Array.isArray(list)) return [];
+  const record = body as { voices?: unknown; results?: unknown } | null;
+  const list = Array.isArray(record?.voices)
+    ? record.voices
+    : Array.isArray(record?.results)
+      ? record.results
+      : null;
+  if (!list) return [];
   return list.flatMap((item: unknown) => {
     if (typeof item === 'string') return [{ name: item }];
-    const { id, voice_id, name, lang, language } = (item ?? {}) as Record<string, unknown>;
-    const voice = [id, voice_id, name].find((v): v is string => typeof v === 'string');
+    const { uri, id, voice_id, name, customName, lang, language, model } = (item ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const voice = [uri, id, voice_id, name].find((v): v is string => typeof v === 'string');
     if (!voice) return [];
     const stated = typeof lang === 'string' ? lang : typeof language === 'string' ? language : '';
-    const label = typeof name === 'string' && name.trim() ? name.trim() : undefined;
-    return [{ name: voice, ...(stated && { lang: stated }), ...(label && { label }) }];
+    const label = [customName, name]
+      .find((v): v is string => typeof v === 'string' && !!v.trim())
+      ?.trim();
+    const modelStr = typeof model === 'string' && model.trim() ? model.trim() : undefined;
+    return [
+      {
+        name: voice,
+        ...(stated && { lang: stated }),
+        ...(label && { label }),
+        ...(modelStr && { model: modelStr }),
+      },
+    ];
   });
 };
 
@@ -181,14 +343,21 @@ const ELEVENLABS_VOICES: ListedVoice[] = [
   { name: 'nPczCjzI2devNBz1zQrb', label: 'Brian - Deep, Resonant and Comforting' },
 ];
 
-const standardVoices = (service: CustomTTSService) =>
-  isElevenLabsService(service) ? ELEVENLABS_VOICES : STANDARD_VOICES;
+const standardVoices = (service: CustomTTSService) => {
+  if (isElevenLabsService(service)) return ELEVENLABS_VOICES;
+  if (isSiliconFlowService(service)) return siliconFlowPresetVoices(service);
+  return STANDARD_VOICES;
+};
 
-// GET {baseUrl}/audio/voices. OpenAI itself has no such endpoint, so a service
-// without one (404, 405) or that answers without a list gets its standard
-// voices. Null when the request failed (timed out, unreachable, busy, rate
-// limited, not JSON): the list is unknown.
-const requestVoiceList = async (service: CustomTTSService): Promise<ListedVoice[] | null> => {
+// GET {baseUrl}/audio/voices (or SiliconFlow's /audio/voice/list, ElevenLabs'
+// /v1/voices). OpenAI itself has no such endpoint, so a service without one
+// (404, 405) or that answers without a list gets its standard voices. Null when
+// the request failed (timed out, unreachable, busy, rate limited, not JSON):
+// the list is unknown.
+const requestVoiceList = async (
+  service: CustomTTSService,
+  options?: { throwOnAuthError?: boolean },
+): Promise<ListedVoice[] | null> => {
   // A timer rather than AbortSignal.timeout: tauriFetch rejects unhandled when
   // a finished request is aborted.
   const controller = new AbortController();
@@ -198,14 +367,56 @@ const requestVoiceList = async (service: CustomTTSService): Promise<ListedVoice[
       headers: authHeaders(service),
       signal: controller.signal,
     });
-    if (!res.ok) return res.status === 404 || res.status === 405 ? standardVoices(service) : null;
+    if (!res.ok) {
+      if (options?.throwOnAuthError && (res.status === 401 || res.status === 403)) {
+        const detail = (await res.text().catch(() => '')).slice(0, 200);
+        throw new Error(`${service.name}: HTTP ${res.status}${detail ? ` ${detail}` : ''}`);
+      }
+      return res.status === 404 || res.status === 405 ? standardVoices(service) : null;
+    }
     const voices = parseVoiceList(await res.json());
+    if (isSiliconFlowService(service)) {
+      return dedupeListedVoices([...voices, ...siliconFlowPresetVoices(service)]);
+    }
     return voices.length ? voices : standardVoices(service);
-  } catch {
+  } catch (err) {
+    if (options?.throwOnAuthError && err instanceof Error && /HTTP (401|403)/.test(err.message)) {
+      throw err;
+    }
     return null;
   } finally {
     clearTimeout(timer);
   }
+};
+
+const toVoiceProfile = (voice: ListedVoice): CustomTTSVoiceProfile => {
+  const lang = voice.lang ?? (/^[a-z][fm]_/.test(voice.name) ? KOKORO_LANGS[voice.name[0]!] : undefined);
+  return {
+    voice: voice.name,
+    ...(voice.label && voice.label !== voice.name ? { label: voice.label } : {}),
+    ...(lang && lang !== MULTILINGUAL_LANG ? { lang } : {}),
+    ...(voice.model ? { model: voice.model } : {}),
+    ...(voice.instructions ? { instructions: voice.instructions } : {}),
+  };
+};
+
+/**
+ * Fetches voices directly from a custom TTS service (or returns its built-in
+ * presets for services without a voice-listing endpoint), ignoring any voices
+ * already configured on `service`. Used by the editor's "Fetch Voices" button.
+ */
+export const discoverServiceVoices = async (
+  service: CustomTTSService,
+): Promise<CustomTTSVoiceProfile[]> => {
+  if (isMiMoService(service)) return MIMO_VOICES.map(toVoiceProfile);
+  if (isFishService(service)) return FISH_VOICES.map(toVoiceProfile);
+  if (isDashScopeService(service)) return dashScopePresetVoices(service).map(toVoiceProfile);
+  const listed = await requestVoiceList(service, { throwOnAuthError: true });
+  if (!listed) {
+    if (isSiliconFlowService(service)) return siliconFlowPresetVoices(service).map(toVoiceProfile);
+    throw new Error(`Failed to fetch voices from ${voicesEndpoint(service)}`);
+  }
+  return listed.map(toVoiceProfile);
 };
 
 // The list each service last gave on this device, so a failed request still
@@ -341,6 +552,217 @@ const decodeElevenLabs = async (res: Response, text: string): Promise<SpeechSynt
   return { audio, boundaries };
 };
 
+const dashScopeLanguageType = (lang: string): string => {
+  const code = lang.toLowerCase();
+  if (code.startsWith('zh')) return 'Chinese';
+  if (code.startsWith('en')) return 'English';
+  if (code.startsWith('ja')) return 'Japanese';
+  if (code.startsWith('ko')) return 'Korean';
+  if (code.startsWith('fr')) return 'French';
+  if (code.startsWith('de')) return 'German';
+  if (code.startsWith('es')) return 'Spanish';
+  if (code.startsWith('ru')) return 'Russian';
+  if (code.startsWith('it')) return 'Italian';
+  if (code.startsWith('pt')) return 'Portuguese';
+  return 'Auto';
+};
+
+const classifyDashScopeError = (service: CustomTTSService, code: string, message: string): Error => {
+  const detail = `${service.name}: ${[code, message].filter(Boolean).join(' ')}`;
+  if (/InvalidApiKey|Unauthorized|AccessDenied|ModelNotFound/i.test(code)) {
+    return new SpeechSynthesisFatalError(detail);
+  }
+  if (/InvalidParameter/i.test(code)) {
+    return new SpeechSynthesisPermanentError(detail);
+  }
+  return new Error(detail);
+};
+
+const decodeDashScopeHttpAudio = async (
+  service: CustomTTSService,
+  res: Response,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> => {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.startsWith('audio/') || contentType.startsWith('application/octet-stream')) {
+    return unwrapNestedWav(await res.arrayBuffer());
+  }
+  const body = (await res.json()) as {
+    code?: string;
+    message?: string;
+    output?: { audio?: { url?: unknown; data?: unknown } };
+  };
+  const audioUrl = body?.output?.audio?.url;
+  if (typeof audioUrl === 'string' && audioUrl) {
+    const audioRes = await getAIFetch()(audioUrl, { signal });
+    if (!audioRes.ok) {
+      throw new Error(`${service.name}: failed to download audio (HTTP ${audioRes.status})`);
+    }
+    return unwrapNestedWav(await audioRes.arrayBuffer());
+  }
+  const audioData = body?.output?.audio?.data;
+  if (typeof audioData === 'string' && audioData) {
+    const binary = atob(audioData);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return unwrapNestedWav(bytes.buffer);
+  }
+  if (body?.code || body?.message) {
+    throw classifyDashScopeError(service, body.code ?? '', body.message ?? '');
+  }
+  throw new Error(`${service.name}: DashScope returned no audio data`);
+};
+
+const DASHSCOPE_WS_INACTIVITY_TIMEOUT_MS = 30_000;
+
+const synthesizeDashScopeWebSocket = async (
+  service: CustomTTSService,
+  model: string,
+  voice: string,
+  text: string,
+  instructions: string | undefined,
+  signal: AbortSignal,
+): Promise<SpeechSynthesisResult> => {
+  if (signal.aborted) throw abortError();
+  const TauriWebSocket = (await import('@tauri-apps/plugin-websocket')).default;
+  const wsUrl = dashScopeWsEndpoint(service);
+  const taskId = crypto.randomUUID();
+  const format = service.responseFormat === 'wav' ? 'wav' : 'mp3';
+
+  return new Promise<SpeechSynthesisResult>(async (resolve, reject) => {
+    let ws: Awaited<ReturnType<typeof TauriWebSocket.connect>> | null = null;
+    let settled = false;
+    let unlisten: (() => void) | null = null;
+    let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+    const chunks: Uint8Array[] = [];
+
+    const cleanup = () => {
+      if (inactivityTimer !== null) clearTimeout(inactivityTimer);
+      inactivityTimer = null;
+      signal.removeEventListener('abort', onAbort);
+      unlisten?.();
+      unlisten = null;
+      void ws?.disconnect().catch(() => {});
+    };
+
+    const settle = (complete: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      complete();
+    };
+
+    const onAbort = () => settle(() => reject(abortError()));
+
+    const armInactivityTimer = () => {
+      if (inactivityTimer !== null) clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        settle(() => reject(new Error(`${service.name}: DashScope WebSocket timed out`)));
+      }, DASHSCOPE_WS_INACTIVITY_TIMEOUT_MS);
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      ws = await TauriWebSocket.connect(wsUrl, { headers: authHeaders(service) });
+      if (settled) {
+        void ws.disconnect().catch(() => {});
+        return;
+      }
+
+      unlisten = ws.addListener((msg) => {
+        if (settled) return;
+        armInactivityTimer();
+        if (typeof msg === 'string') {
+          settle(() => reject(new Error(`${service.name}: WebSocket error: ${msg}`)));
+          return;
+        }
+        if (msg.type === 'Text') {
+          let event: {
+            header?: {
+              event?: string;
+              error_code?: string;
+              error_message?: string;
+            };
+          };
+          try {
+            event = JSON.parse(msg.data as string);
+          } catch {
+            return;
+          }
+          const name = event.header?.event;
+          if (name === 'task-started') {
+            void (async () => {
+              try {
+                await ws?.send(
+                  JSON.stringify({
+                    header: { action: 'continue-task', task_id: taskId, streaming: 'duplex' },
+                    payload: { input: { text } },
+                  }),
+                );
+                await ws?.send(
+                  JSON.stringify({
+                    header: { action: 'finish-task', task_id: taskId, streaming: 'duplex' },
+                    payload: { input: {} },
+                  }),
+                );
+              } catch (err) {
+                settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+              }
+            })();
+          } else if (name === 'task-finished') {
+            const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+            if (!total) {
+              settle(() => reject(new Error(`${service.name}: DashScope returned no audio data`)));
+              return;
+            }
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            settle(() => resolve({ audio: unwrapNestedWav(merged.buffer), boundaries: [] }));
+          } else if (name === 'task-failed') {
+            const code = event.header?.error_code ?? '';
+            const message = event.header?.error_message ?? 'Synthesis failed';
+            settle(() => reject(classifyDashScopeError(service, code, message)));
+          }
+        } else if (msg.type === 'Binary') {
+          const data = msg.data instanceof Uint8Array ? msg.data : new Uint8Array(msg.data);
+          if (data.byteLength > 0) chunks.push(data);
+        } else if (msg.type === 'Close') {
+          settle(() =>
+            reject(new Error(`${service.name}: DashScope WebSocket closed before finishing`)),
+          );
+        }
+      });
+
+      armInactivityTimer();
+      await ws.send(
+        JSON.stringify({
+          header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
+          payload: {
+            input: {},
+            task_group: 'audio',
+            task: 'tts',
+            function: 'SpeechSynthesizer',
+            model,
+            parameters: {
+              text_type: 'PlainText',
+              voice,
+              format,
+              sample_rate: 22050,
+              ...(instructions ? { instruction: instructions } : {}),
+            },
+          },
+        }),
+      );
+    } catch (err) {
+      settle(() => reject(err instanceof Error ? err : new Error(String(err))));
+    }
+  });
+};
+
 const abortError = () => new DOMException('Aborted', 'AbortError');
 
 const fourCC = (bytes: Uint8Array, at: number) =>
@@ -394,12 +816,22 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
   // standing in for the whole session.
   #lists = new Map<string, ListedVoice[]>();
 
-  // The voices a service offers: the names typed for it, else the list it gives.
+  // The voices a service offers: the structured/typed profiles configured for
+  // it, else the list it gives.
   async #serviceVoices(service: CustomTTSService): Promise<ListedVoice[]> {
-    const typed = service.voices?.split(',').flatMap((name) => name.trim() || []);
-    if (typed?.length) return typed.map((name) => ({ name }));
+    const profiles = getServiceVoiceProfiles(service);
+    if (profiles.length > 0) {
+      return profiles.map((p) => ({
+        name: p.voice,
+        ...(p.label && { label: p.label }),
+        ...(p.lang && { lang: p.lang }),
+        ...(p.model && { model: p.model }),
+        ...(p.instructions && { instructions: p.instructions }),
+      }));
+    }
     if (isMiMoService(service)) return MIMO_VOICES;
     if (isFishService(service)) return FISH_VOICES;
+    if (isDashScopeService(service)) return dashScopePresetVoices(service);
     const key = `${service.id} ${service.baseUrl}`;
     const known = this.#lists.get(key);
     if (known) return known;
@@ -417,7 +849,7 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     const lists = await Promise.all(services.map((service) => this.#serviceVoices(service)));
     return services.flatMap((service, i) =>
       lists[i]!.map((voice) => {
-        const gender = voiceGender(voice);
+        const gender = voice.gender ?? voiceGender(voice);
         return {
           id: customVoiceId(service.id, voice.name),
           name: voice.label ?? voice.name,
@@ -439,15 +871,20 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
   }
 
   cacheScope(req: SpeechSynthesisRequest): string {
-    const service = this.#resolve(req.voice)?.service;
+    const resolved = this.#resolve(req.voice);
+    const service = resolved?.service;
     // Only a non-MP3 format joins the key, so existing MP3 caches stay valid.
     const format = service?.responseFormat;
-    return JSON.stringify([
+    const scope: (string | undefined)[] = [
       service?.baseUrl,
-      service?.model,
-      service?.instructions,
+      resolved?.model,
+      resolved?.instructions,
       ...(format && format !== 'mp3' ? [format] : []),
-    ]);
+    ];
+    if (resolved && resolved.effectiveVoice !== resolved.voice) {
+      scope.push(resolved.effectiveVoice);
+    }
+    return JSON.stringify(scope);
   }
 
   async synthesize(
@@ -457,34 +894,66 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     const resolved = this.#resolve(req.voice);
     if (!resolved) throw new SpeechSynthesisPermanentError(`Unknown voice: ${req.voice}`);
     if (signal.aborted) throw abortError();
-    const { service, voice } = resolved;
+    const { service, effectiveVoice: voice, model, instructions } = resolved;
     const isMiMo = isMiMoService(service);
     const isFish = isFishService(service);
     const isElevenLabs = isElevenLabsService(service);
+    const isDashScope = isDashScopeService(service);
+    if (isDashScope && useDashScopeWebSocket(service, model)) {
+      return await synthesizeDashScopeWebSocket(
+        service,
+        model,
+        voice,
+        req.text,
+        instructions,
+        signal,
+      );
+    }
     // Follow the caller's signal only while the request is in flight: tauriFetch
     // rejects unhandled when a finished request is aborted.
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const body = isMiMo
-        ? {
-            model: service.model,
-            messages: [
-              ...(service.instructions ? [{ role: 'user', content: service.instructions }] : []),
-              { role: 'assistant', content: req.text },
-            ],
-            audio: { format: 'mp3', voice },
-          }
-        : {
-            model: service.model,
-            input: req.text,
-            voice,
-            ...(service.responseFormat !== 'none' && {
-              response_format: service.responseFormat ?? 'mp3',
-            }),
-            ...(service.instructions ? { instructions: service.instructions } : {}),
-          };
+      const body = isDashScope
+        ? isDashScopeQwenTTSModel(model)
+          ? {
+              model,
+              input: {
+                text: req.text,
+                voice,
+                language_type: dashScopeLanguageType(req.lang),
+                ...(instructions ? { instructions } : {}),
+              },
+            }
+          : {
+              model,
+              input: {
+                text: req.text,
+                voice,
+                format: service.responseFormat === 'wav' ? 'wav' : 'mp3',
+                sample_rate: 22050,
+                ...(instructions ? { instruction: instructions } : {}),
+              },
+            }
+        : isMiMo
+          ? {
+              model,
+              messages: [
+                ...(instructions ? [{ role: 'user', content: instructions }] : []),
+                { role: 'assistant', content: req.text },
+              ],
+              audio: { format: 'mp3', voice },
+            }
+          : {
+              model,
+              input: req.text,
+              voice,
+              ...(service.responseFormat !== 'none' && {
+                response_format: service.responseFormat ?? 'mp3',
+              }),
+              ...(instructions ? { instructions } : {}),
+            };
       // Fish and ElevenLabs take text in square brackets as a direction for the
       // voice (`[whispers]`) and a word or two in angle brackets as markup
       // (`<break/>`), but in a book it is text to read. Anything else between
@@ -495,19 +964,19 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
           /<\/?(?!\p{L}[-/][\p{L}\p{N}]>)(\p{L}(?:[\p{L}\p{M}\p{N}_.'’/-]|:(?!\/)|&(?!&))*?[!?]*(?:\s+[\p{L}\p{N}][^\s<>]*?)?)\s*\/?>/gu,
           ' $1 ',
         );
-      const res = await getAIFetch()(speechEndpoint(service, encodeURIComponent(voice)), {
+      const res = await getAIFetch()(speechEndpoint(service, encodeURIComponent(voice), model), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders(service),
           // Fish's own route names its model without the `fish-audio/` prefix.
-          ...(isFish && { model: service.model.replace(/^fish-audio\//, '') }),
+          ...(isFish && { model: model.replace(/^fish-audio\//, '') }),
         },
         body: JSON.stringify(
           isFish
             ? { text, reference_id: voice, format: 'mp3' }
             : isElevenLabs
-              ? { text, model_id: service.model }
+              ? { text, model_id: model }
               : body,
         ),
         signal: controller.signal,
@@ -521,6 +990,12 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
         }
         throw new Error(message);
       }
+      if (isDashScope) {
+        return {
+          audio: await decodeDashScopeHttpAudio(service, res, controller.signal),
+          boundaries: [],
+        };
+      }
       if (isFish) return await decodeFishStream(res, text);
       if (isElevenLabs) return await decodeElevenLabs(res, text);
       const audio = isMiMo ? await decodeMiMoAudio(res) : unwrapNestedWav(await res.arrayBuffer());
@@ -530,10 +1005,41 @@ export class OpenAICompatibleSpeechProvider implements SpeechProvider {
     }
   }
 
-  #resolve(voiceId: string): { service: CustomTTSService; voice: string } | null {
+  #resolve(voiceId: string): {
+    service: CustomTTSService;
+    voice: string;
+    effectiveVoice: string;
+    model: string;
+    instructions?: string;
+  } | null {
     const sep = voiceId.indexOf(':');
     if (sep < 0) return null;
     const service = this.getServices().find((s) => s.id === voiceId.slice(0, sep));
-    return service ? { service, voice: voiceId.slice(sep + 1) } : null;
+    if (!service) return null;
+    const voice = voiceId.slice(sep + 1);
+    const profile = resolveVoiceProfile(service, voice);
+    const key = `${service.id} ${service.baseUrl}`;
+    const listed = (this.#lists.get(key) ?? savedVoices(service))?.find((v) => v.name === voice);
+    const model =
+      profile?.model ||
+      listed?.model ||
+      (isSiliconFlowService(service) &&
+      !voice.startsWith('speech:') &&
+      voice.includes('/') &&
+      voice.includes(':')
+        ? voice.slice(0, voice.indexOf(':'))
+        : service.model);
+    const instructions =
+      profile?.instructions !== undefined
+        ? profile.instructions.trim() || undefined
+        : service.instructions;
+    const effectiveVoice =
+      isSiliconFlowService(service) &&
+      !voice.includes(':') &&
+      SILICONFLOW_SYSTEM_VOICE_SET.has(voice.toLowerCase()) &&
+      model
+        ? `${model}:${voice.toLowerCase()}`
+        : voice;
+    return { service, voice, effectiveVoice, model, instructions };
   }
 }

@@ -22,7 +22,8 @@ import { DEFAULT_TTS_LANG_ROUTING_CONFIG } from '@/services/tts/langRouting';
 import { getTTSCacheConfig, setTTSCacheConfig } from '@/services/tts/providers/bookCacheStore';
 import { TTSUtils } from '@/services/tts/TTSUtils';
 import { loadVoiceLibrary, type VoiceLibrary } from '@/services/tts/voiceLibrary';
-import { getEnabledCustomTTSServices } from '@/store/customTTSStore';
+import { resolveVoiceProfile } from '@/services/tts/providers/customVoiceProfiles';
+import { findCustomTTSService, getEnabledCustomTTSServices } from '@/store/customTTSStore';
 import { useBookDataStore } from '@/store/bookDataStore';
 import { getVoiceLanguageName } from '@/components/tts/VoiceList';
 import {
@@ -180,6 +181,15 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
     const route = ttsMultiLangRouting.routes[lang];
     if (!route) return _('Global Default');
     const rateSuffix = route.rate !== undefined ? ` · ${route.rate}x` : '';
+    if (route.provider === 'custom-tts') {
+      const sep = route.voice.indexOf(':');
+      if (sep > 0) {
+        const service = findCustomTTSService(route.voice.slice(0, sep));
+        const rawVoice = route.voice.slice(sep + 1);
+        const profile = service ? resolveVoiceProfile(service, rawVoice) : undefined;
+        return `${service?.name ?? _('Custom TTS')} · ${profile?.label ?? rawVoice}${rateSuffix}`;
+      }
+    }
     const providerLabel =
       route.provider === 'custom-tts'
         ? _('Custom TTS')
@@ -314,7 +324,12 @@ const TTSPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }
   if (showCustomServices) {
     return (
       <div className='w-full'>
-        <CustomTTSServices onBack={() => setShowCustomServices(false)} />
+        <CustomTTSServices
+          onBack={() => {
+            setShowCustomServices(false);
+            void refreshDefaultVoiceName();
+          }}
+        />
       </div>
     );
   }

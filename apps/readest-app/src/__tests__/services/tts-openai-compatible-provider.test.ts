@@ -6,6 +6,7 @@ vi.mock('@/services/ai/utils/httpFetch', () => ({ getAIFetch: () => fetchMock })
 
 import {
   customVoiceId,
+  discoverServiceVoices,
   OpenAICompatibleSpeechProvider,
   OPENAI_TTS_VOICES,
 } from '@/services/tts/providers/openaiCompatible';
@@ -337,5 +338,118 @@ describe('OpenAICompatibleSpeechProvider', () => {
     expect(scope()).toBe(instructions);
     services = [service({ model: 'tts-1', instructions: 'Whisper.', responseFormat: 'none' })];
     expect(scope()).not.toBe(instructions);
+  });
+
+  it('supports structured voiceProfiles with labels, languages, and per-voice model/instructions overrides', async () => {
+    services = [
+      service({
+        model: 'tts-1',
+        instructions: 'Default style.',
+        voiceProfiles: [
+          {
+            voice: 'zh-narrator',
+            label: '中文旁白',
+            lang: 'zh-CN',
+            model: 'gpt-4o-mini-tts',
+            instructions: 'Calm Mandarin.',
+          },
+          {
+            voice: 'en-reader',
+            label: 'English Reader',
+            lang: 'en-US',
+          },
+        ],
+      }),
+    ];
+    const voices = await provider.getAllVoices();
+    expect(voices).toEqual([
+      { id: 's1:zh-narrator', name: '中文旁白', literalName: true, lang: 'zh-CN' },
+      { id: 's1:en-reader', name: 'English Reader', literalName: true, lang: 'en-US' },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockImplementation(async () => audioResponse());
+    await provider.synthesize(req('s1:zh-narrator', '你好。'), new AbortController().signal);
+    const zhBody = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(zhBody).toMatchObject({
+      model: 'gpt-4o-mini-tts',
+      voice: 'zh-narrator',
+      instructions: 'Calm Mandarin.',
+    });
+
+    await provider.synthesize(req('s1:en-reader', 'Hello.'), new AbortController().signal);
+    const enBody = JSON.parse(fetchMock.mock.calls[1]![1].body);
+    expect(enBody).toMatchObject({
+      model: 'tts-1',
+      voice: 'en-reader',
+      instructions: 'Default style.',
+    });
+
+    expect(provider.cacheScope(req('s1:zh-narrator'))).not.toBe(
+      provider.cacheScope(req('s1:en-reader')),
+    );
+  });
+
+  it('parses legacy voices string with Chinese commas, newlines, and id=alias syntax', async () => {
+    services = [service({ voices: 'v1=Alice，v2=Bob\nv3' })];
+    const voices = await provider.getAllVoices();
+    expect(voices.map((v) => [v.id, v.name])).toEqual([
+      ['s1:v1', 'Alice'],
+      ['s1:v2', 'Bob'],
+      ['s1:v3', 'v3'],
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('supports native SiliconFlow voice list, presets, custom voice model, and bare shorthand', async () => {
+    const sf = service({
+      id: 'sf',
+      name: 'SiliconFlow',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      model: 'FunAudioLLM/CosyVoice2-0.5B',
+    });
+    services = [sf];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === 'https://api.siliconflow.cn/v1/audio/voice/list') {
+        return Response.json({
+          results: [
+            {
+              model: 'fishaudio/fish-speech-1.4',
+              customName: 'My Clone',
+              uri: 'speech:my-clone:abc:def',
+            },
+          ],
+        });
+      }
+      return audioResponse();
+    });
+
+    const discovered = await discoverServiceVoices(sf);
+    expect(discovered[0]).toEqual({
+      voice: 'speech:my-clone:abc:def',
+      label: 'My Clone',
+      model: 'fishaudio/fish-speech-1.4',
+    });
+    expect(discovered.some((v) => v.voice === 'FunAudioLLM/CosyVoice2-0.5B:alex')).toBe(true);
+
+    const voices = await provider.getAllVoices();
+    expect(voices[0]).toMatchObject({
+      id: 'sf:speech:my-clone:abc:def',
+      name: 'My Clone',
+    });
+    expect(voices.some((v) => v.id === 'sf:FunAudioLLM/CosyVoice2-0.5B:alex')).toBe(true);
+
+    fetchMock.mockClear();
+    await provider.synthesize(req('sf:speech:my-clone:abc:def'), new AbortController().signal);
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({
+      model: 'fishaudio/fish-speech-1.4',
+      voice: 'speech:my-clone:abc:def',
+    });
+
+    await provider.synthesize(req('sf:alex'), new AbortController().signal);
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toMatchObject({
+      model: 'FunAudioLLM/CosyVoice2-0.5B',
+      voice: 'FunAudioLLM/CosyVoice2-0.5B:alex',
+    });
   });
 });
